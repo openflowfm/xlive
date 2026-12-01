@@ -68,16 +68,18 @@ function useMeters(engine: Engine | null) {
   return m;
 }
 
-/** A small VU meter in the bridge: a needle over an arc, red past 0 VU. */
+/** A vertical meter beside the fader: segments from -60 to +6 dB, amber near 0, red over. */
 function VU({ value, label }: { value: number; label: string }) {
-  const a = -50 + 100 * value; // degrees
+  const SEG = 24;
+  const lit = Math.round(value * SEG);
   return (
-    <svg className="xl-vu" viewBox="0 0 60 36" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={1} aria-valuenow={+value.toFixed(2)}>
-      <path d="M8 30 A26 26 0 0 1 52 30" className="xl-vu-scale" />
-      <path d="M43.5 13.5 A26 26 0 0 1 52 30" className="xl-vu-red" />
-      <line x1="30" y1="34" x2="30" y2="8" className="xl-vu-needle" style={{ transform: `rotate(${a}deg)` }} />
-      <text x="30" y="33" className="xl-vu-text">VU</text>
-    </svg>
+    <span className="xl-vu" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={1} aria-valuenow={+value.toFixed(2)}>
+      {Array.from({ length: SEG }, (_, i) => {
+        const n = SEG - 1 - i; // top segment first
+        const zone = n >= SEG - 2 ? 'red' : n >= SEG - 5 ? 'amber' : 'green';
+        return <i key={i} data-zone={zone} data-on={n < lit || undefined} />;
+      })}
+    </span>
   );
 }
 
@@ -94,12 +96,11 @@ function K({ label, value, min, max, step, text, center, onChange, hue }: {
 
 const db = (v: number) => (v <= -36 ? 'Kill' : signed(v));
 
-/** One input module, top to bottom as on a 1970s Tascam: meter, trim, EQ, echo sends, pan, mute/solo, fader, label. */
+/** One input module, top to bottom as on a Tascam Model 16: trim, EQ, echo sends, pan, mute/solo, the fader with its meter beside it, label. */
 function Strip({ c, x, level, set }: { c: number; x: StripState; level: number; set(p: Partial<StripState>): void }) {
   const filter = x.filter === 0 ? 'Off' : x.filter > 0 ? `HP${Math.round(20 * 1000 ** (x.filter / 100))}` : `LP${Math.round(20000 * (40 / 20000) ** (-x.filter / 100))}`;
   return (
     <div className="xl-strip" data-muted={x.mute || undefined}>
-      <VU value={level} label={`Channel ${c + 1} level`} />
       <div className="xl-sec">
         <K label="Trim" value={x.trim} min={-24} max={24} step={0.5} center text={signed(x.trim)} onChange={(v) => set({ trim: v })} />
       </div>
@@ -121,7 +122,8 @@ function Strip({ c, x, level, set }: { c: number; x: StripState; level: number; 
         <Button label="S" size="icon" on={x.solo} pressed={x.solo} hue="t" name={`Solo channel ${c + 1}`} onPress={() => set({ solo: !x.solo })} />
       </div>
       <div className="xl-strip-fader">
-        <Fader name={`${x.name || `Channel ${c + 1}`} level`} value={faderDb(x.fader)} level={x.fader} kind="part" fillHeight onlevel={(v) => set({ fader: v })} />
+        <Fader name={`${x.name || `Channel ${c + 1}`} level`} value={faderDb(x.fader)} level={x.fader} meter={level} kind="part" fillHeight onlevel={(v) => set({ fader: v })} />
+        <VU value={level} label={`Channel ${c + 1} level`} />
       </div>
       <div className="xl-scribble" title={x.name || `Channel ${c + 1}`}><Text role="caption" tabular>{c + 1}</Text><Text role="label" truncate>{x.name || '—'}</Text></div>
     </div>
@@ -134,11 +136,11 @@ function Return({ name, level, fader, mute, hue, onFader, onMute, children }: {
 }) {
   return (
     <div className="xl-strip xl-strip-return" data-muted={mute || undefined} data-hue={hue}>
-      <VU value={level} label={`${name} return level`} />
       <div className="xl-sec xl-sec-grow" aria-label={`${name} controls`}>{children}</div>
       <div className="xl-strip-ms"><Button label="M" size="icon" on={mute} pressed={mute} name={`Mute ${name} return`} onPress={onMute} /></div>
       <div className="xl-strip-fader">
-        <Fader name={`${name} return`} value={faderDb(fader)} level={fader} kind="group" fillHeight onlevel={onFader} />
+        <Fader name={`${name} return`} value={faderDb(fader)} level={fader} meter={level} kind="group" fillHeight onlevel={onFader} />
+        <VU value={level} label={`${name} return level`} />
       </div>
       <div className="xl-scribble"><Text role="caption">Ret</Text><Text role="label" truncate>{name}</Text></div>
     </div>
@@ -148,12 +150,12 @@ function Return({ name, level, fader, mute, hue, onFader, onMute, children }: {
 function Master({ m, level, set }: { m: MasterState; level: number; set(p: Partial<MasterState>): void }) {
   return (
     <div className="xl-strip xl-strip-master">
-      <VU value={level} label="Master level" />
       <div className="xl-sec xl-sec-grow">
         <StatusDot hue={level > 0.97 ? 'd' : level > 0.01 ? 'ok' : 't'} glow={level > 0.01} name="Signal" />
       </div>
       <div className="xl-strip-fader">
-        <Fader name="Master level" value={faderDb(m.fader)} level={m.fader} kind="master" fillHeight onlevel={(v) => set({ fader: v })} />
+        <Fader name="Master level" value={faderDb(m.fader)} level={m.fader} meter={level} kind="master" fillHeight onlevel={(v) => set({ fader: v })} />
+        <VU value={level} label="Master level" />
       </div>
       <div className="xl-scribble"><Text role="caption">L+R</Text><Text role="label">Master</Text></div>
     </div>
