@@ -1,0 +1,8 @@
+node_modules/
+.DS_Store
+src-tauri/target/
+src-tauri/gen/
+*.wav
+*.WAV
+SE_LOG.BIN
+__pycache__/

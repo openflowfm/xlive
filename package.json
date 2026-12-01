@@ -1,0 +1,11 @@
+{
+  "name": "xlive",
+  "private": true,
+  "description": "xlive[flow]: Behringer WING X-Live recordings to DAW stems",
+  "type": "module",
+  "scripts": {
+    "dev": "python3 -m http.server 8791 --bind 127.0.0.1 --directory ui",
+    "test": "node --test tests/"
+  },
+  "license": "MIT"
+}
