@@ -6,14 +6,17 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const gb = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(0) + ' MB';
 
-const state = { items: [], cur: null, bits: 24, worker: null, busy: false };
+const T = window.__TAURI__;
+const state = { items: [], cur: null, bits: 24, dest: 'desktop', worker: null, busy: false, roots: [], desktopFree: null };
 // item: { key, session, files, entries?, demo?, dirHandle?, levels?, sel:Set, names:[] }
 
 if (window.__TAURI__) document.documentElement.classList.add('is-app');
 
 // ---------- support ----------
 const note = $('#supportNote');
-if (!supported) {
+if (T) {
+  note.textContent = 'Cards with an X_LIVE folder show up on their own. Nothing on the card is ever changed.';
+} else if (!supported) {
   note.className = 'fine warn';
   note.innerHTML = 'This browser can’t open folders. Use Chrome, Edge, Arc or Opera on a computer, or download the app. The demo still works for a look around.';
   for (const b of [$('#openCard'), $('#openCard2')]) b.disabled = true;
@@ -21,8 +24,34 @@ if (!supported) {
   note.textContent = 'Nothing is uploaded: your recordings never leave this computer.';
 }
 
-// ---------- sources ----------
+// ---------- sources (desktop app) ----------
+async function tauriScan(selectFrom) {
+  let r;
+  try { r = await T.core.invoke('scan', { extra: state.roots }); } catch (e) { alert(e); return; }
+  state.desktopFree = r.desktopFree;
+  const keep = state.items.filter(i => i.demo);
+  for (const s of r.sessions) {
+    const old = state.items.find(i => i.key === s.path);
+    keep.push(old ? Object.assign(old, { session: s }) : { key: s.path, tauri: true, session: s, sel: new Set(), names: [] });
+  }
+  state.items = keep.sort((a, b) => (b.session.started || '').localeCompare(a.session.started || ''));
+  if (state.cur && !state.items.includes(state.cur) && !state.busy) { state.cur = null; $('#session').hidden = true; $('#empty').hidden = false; }
+  renderList();
+  const pick = selectFrom ? state.items.find(i => i.key.startsWith(selectFrom)) : (!state.cur && state.items[0]);
+  if (pick) select(pick);
+  else if (selectFrom) alert('No X-Live sessions in that folder. Choose the SD card, its X_LIVE folder, or a session folder (one containing SE_LOG.BIN).');
+}
+
+async function tauriAddFolder() {
+  const dir = await T.dialog.open({ directory: true, title: 'Open an SD card or X-Live folder' });
+  if (!dir) return;
+  if (!state.roots.includes(dir)) state.roots.push(dir);
+  tauriScan(dir);
+}
+
+// ---------- sources (browser) ----------
 async function openCard() {
+  if (T) return tauriAddFolder();
   let dir;
   try { dir = await window.showDirectoryPicker({ id: 'xlive-card', mode: 'read' }); }
   catch (e) { if (e.name !== 'AbortError') alert(e.message); return; }
@@ -84,7 +113,7 @@ async function select(it) {
   $('#sWarn').innerHTML = s.warnings.map(w => `<div>${esc(w)}</div>`).join('');
   renderGrid(); summary();
   if (!it.levels) {
-    try { it.levels = await previewLevels(s, it.files); } catch (e) { console.warn(e); it.levels = []; }
+    try { it.levels = it.tauri ? await T.core.invoke('levels', { path: s.path }) : await previewLevels(s, it.files); } catch (e) { console.warn(e); it.levels = []; }
     if (state.cur === it) {
       renderMeters();
       // First look: preselect channels that have signal.
@@ -113,7 +142,7 @@ function renderMeters() {
     const i = el.querySelector('.m i'), t = el.querySelector('.meter span');
     i.style.width = v === null ? '0' : Math.max(2, Math.min(100, (v + 80) / 80 * 100)) + '%';
     i.classList.toggle('hot', v !== null && v > -0.5);
-    t.textContent = v === null ? 'silent' : `${v.toFixed(0)} dB`;
+    t.textContent = v === null ? 'silent' : v < -120 ? '< -120' : `${v.toFixed(0)} dB`;
   });
 }
 
@@ -125,8 +154,12 @@ function syncSel() {
 function summary() {
   if (state.busy) return;
   const it = state.cur, n = it.sel.size;
-  $('#summary').innerHTML = n ? `<b>${n}</b> stem${n === 1 ? '' : 's'} · about <b>${gb(outputBytes(it.session, n, state.bits))}</b>` : 'Select channels to export';
-  $('#export').disabled = !n || !supported;
+  const need = outputBytes(it.session, n, state.bits);
+  const free = T ? (state.dest === 'desktop' ? state.desktopFree : state.dest === 'card' ? it.session.volumeFree : null) : null;
+  $('#summary').innerHTML = n ? `<b>${n}</b> stem${n === 1 ? '' : 's'} · about <b>${gb(need)}</b>` +
+    (free != null ? ` · ${gb(free)} free${need > free ? ' · <span style="color:var(--hot)">not enough space</span>' : ''}` : '') : 'Select channels to export';
+  $('#export').disabled = !n || (T ? !!it.demo : !supported);
+  $('#export').textContent = T && state.dest !== 'custom' ? 'Export stems' : 'Export stems…';
 }
 
 $('#selAll').onclick = () => { const it = state.cur; it.touched = true; for (let c = 0; c < it.session.channels; c++) it.sel.add(c); syncSel(); };
@@ -136,8 +169,45 @@ document.querySelectorAll('[data-bits]').forEach(b => b.onclick = () => {
   state.bits = +b.dataset.bits; document.querySelectorAll('[data-bits]').forEach(x => x.classList.toggle('on', x === b)); summary();
 });
 
-// ---------- export ----------
+document.querySelectorAll('[data-dest]').forEach(b => b.onclick = () => {
+  state.dest = b.dataset.dest; document.querySelectorAll('[data-dest]').forEach(x => x.classList.toggle('on', x === b)); summary();
+});
+
+// ---------- export (desktop app: the Rust engine does the work) ----------
+let unlisten = [];
+async function tauriExport() {
+  const it = state.cur, s = it.session;
+  let custom = null;
+  if (state.dest === 'custom') {
+    custom = await T.dialog.open({ directory: true, title: 'Save stems in…' });
+    if (!custom) return;
+  }
+  const channels = [...it.sel].sort((a, b) => a - b).map(c => [c, (it.names[c] || '').trim()]);
+  const finish = () => { unlisten.forEach(u => u()); unlisten = []; setBusy(false); };
+  unlisten = await Promise.all([
+    T.event.listen('export-progress', ({ payload: m }) => progress(m)),
+    T.event.listen('export-done', ({ payload: m }) => {
+      finish();
+      $('#summary').innerHTML = `<span class="ok">✓</span> ${channels.length} stems saved to <a href="#" id="reveal">${esc(m.outDir)}</a> in ${hms(m.elapsed)}`;
+      $('#reveal').onclick = e => { e.preventDefault(); T.opener.revealItemInDir(m.outDir); };
+    }),
+    T.event.listen('export-error', ({ payload }) => { finish(); $('#summary').innerHTML = `<span style="color:var(--hot)">Export failed:</span> ${esc(payload)}`; }),
+    T.event.listen('export-cancelled', () => { finish(); $('#summary').textContent = 'Cancelled. Partial files were removed.'; }),
+  ]);
+  setBusy(true);
+  try { await T.core.invoke('export', { path: s.path, channels, bits: state.bits, dest: state.dest, custom }); }
+  catch (e) { finish(); $('#summary').innerHTML = `<span style="color:var(--hot)">Export failed:</span> ${esc(e)}`; }
+}
+
+function progress(m) {
+  const pct = m.done / m.total * 100, eta = m.rate ? (m.total - m.done) / m.rate : 0;
+  $('#pFill').style.width = pct + '%';
+  $('#pText').textContent = `${pct.toFixed(1)}% · ${(m.rate / 1e6).toFixed(0)} MB/s · ${hms(eta)} left`;
+}
+
+// ---------- export (browser) ----------
 async function doExport() {
+  if (T) return tauriExport();
   const it = state.cur, s = it.session;
   let parent;
   try { parent = await window.showDirectoryPicker({ id: 'xlive-out', mode: 'readwrite', startIn: 'desktop' }); }
@@ -155,11 +225,8 @@ async function doExport() {
   const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   state.worker = { w, base, label };
   w.onmessage = ({ data: m }) => {
-    if (m.type === 'progress') {
-      const pct = m.done / m.total * 100, eta = m.rate ? (m.total - m.done) / m.rate : 0;
-      $('#pFill').style.width = pct + '%';
-      $('#pText').textContent = `${pct.toFixed(1)}% · ${(m.rate / 1e6).toFixed(0)} MB/s · ${hms(eta)} left`;
-    } else if (m.type === 'done') {
+    if (m.type === 'progress') progress(m);
+    else if (m.type === 'done') {
       w.terminate(); state.worker = null; setBusy(false);
       $('#summary').innerHTML = `<span class="ok">✓</span> ${channels.length} stems saved to <b>${esc(where)}</b> in ${hms(m.elapsed)}`;
     } else if (m.type === 'error') {
@@ -174,6 +241,7 @@ async function doExport() {
 async function cleanup(base, label) { try { await base.removeEntry(label, { recursive: true }); } catch (e) { console.warn(e); } }
 
 $('#cancel').onclick = async () => {
+  if (T) { T.core.invoke('cancel_export'); return; }
   const j = state.worker; if (!j) return;
   j.w.terminate(); state.worker = null; setBusy(false);
   await cleanup(j.base, j.label);
@@ -196,6 +264,24 @@ for (const b of [$('#openDemo'), $('#openDemo2')]) b.onclick = openDemo;
 $('#export').onclick = doExport;
 $('#howBtn').onclick = () => $('#how').showModal();
 renderList();
+if (T) { tauriScan(); window.addEventListener('focus', () => { if (!state.busy) tauriScan(); }); }
 
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
+if (!T && 'serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 if (new URLSearchParams(location.search).has('demo')) openDemo();
+
+// Download buttons: point at the newest release's installers, or say "soon" until there is one.
+(async () => {
+  if (T) return;
+  const mac = $('#dlMac'), win = $('#dlWin');
+  try {
+    const r = await fetch('https://api.github.com/repos/openflowfm/xlive/releases/latest');
+    if (!r.ok) throw new Error(r.status);
+    const assets = (await r.json()).assets || [];
+    const find = re => assets.find(a => re.test(a.name));
+    const dmg = find(/\.dmg$/i), exe = find(/setup\.exe$/i) || find(/\.msi$/i);
+    if (dmg) mac.href = dmg.browser_download_url;
+    if (exe) win.href = exe.browser_download_url;
+  } catch {
+    for (const a of [mac, win]) { a.title = 'Desktop builds are coming soon'; a.insertAdjacentHTML('beforeend', '<small class="soon">soon</small>'); }
+  }
+})();

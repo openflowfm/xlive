@@ -5,7 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "python3 -m http.server 8791 --bind 127.0.0.1 --directory ui",
-    "test": "node --test tests/core.test.mjs"
+    "test": "node --test tests/core.test.mjs",
+    "tauri": "tauri",
+    "app": "tauri dev",
+    "app:build": "tauri build"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
 }

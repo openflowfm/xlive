@@ -91,7 +91,8 @@ dialog h2{font-weight:500;margin-bottom:10px}dialog ol{padding-left:1.2rem;color
 dialog p{color:var(--muted);margin:12px 0 18px}
 
 /* Tauri: the app is the whole window. */
-.is-app .intro,.is-app .foot,.is-app #dlMac,.is-app #dlWin{display:none}
+.app-only{display:none!important}.is-app .app-only{display:inline-flex!important}
+.is-app .intro,.is-app .foot,.is-app #dlMac,.is-app #dlWin,.is-app #openDemo,.is-app #openDemo2,.is-app .masthead nav a.link{display:none}
 .is-app .stage{padding:0}.is-app .window{max-width:none;border-radius:0;box-shadow:none}
 
 @media (max-height:700px){.intro .lede{display:none}.intro{margin-bottom:12px}}
@@ -102,3 +103,4 @@ dialog p{color:var(--muted);margin:12px 0 18px}
   .bar{flex-wrap:wrap}.summary{flex-basis:100%;order:-1}.foot{flex-direction:column;padding:12px 16px 18px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.pill .soon{font-size:.68rem;color:var(--muted);background:rgba(255,255,255,.08);border-radius:999px;padding:1px 6px;margin-left:2px}

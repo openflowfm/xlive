@@ -1,0 +1,78 @@
+# Desktop builds. Push a tag like v0.1.0 (matching src-tauri/tauri.conf.json) to build the
+# macOS universal DMG and the Windows installers and attach them to a GitHub release.
+#
+# macOS signing and notarisation use the same repo secrets as the other open[flow] apps:
+# MACOS_CERTIFICATE (base64 .p12), MACOS_CERTIFICATE_PASSWORD, APPLE_API_KEY_P8 (base64 .p8),
+# APPLE_API_KEY_ID, APPLE_API_ISSUER. Without them the Mac build is unsigned and Gatekeeper
+# will refuse it until the user right-clicks > Open. Windows is unsigned for now.
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Tag matches tauri.conf.json
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          found=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ "$want" != "$found" ]; then echo "::error::tag says $want, tauri.conf.json says $found"; exit 1; fi
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            args: --target universal-apple-darwin
+          - os: windows-latest
+            args: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ startsWith(matrix.os, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - run: npm ci
+      - run: npm test
+      - name: macOS signing secrets (only when present)
+        if: startsWith(matrix.os, 'macos')
+        shell: bash
+        env:
+          CERT: ${{ secrets.MACOS_CERTIFICATE }}
+          CERT_PW: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          if [ -n "$CERT" ]; then
+            echo "APPLE_CERTIFICATE=$CERT" >> "$GITHUB_ENV"
+            echo "APPLE_CERTIFICATE_PASSWORD=$CERT_PW" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No MACOS_CERTIFICATE secret: the Mac build will be unsigned."
+          fi
+          if [ -n "$P8" ]; then
+            printf '%s' "$P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+            echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+            echo "APPLE_API_KEY=$KEY_ID" >> "$GITHUB_ENV"
+            echo "APPLE_API_ISSUER=$ISSUER" >> "$GITHUB_ENV"
+          fi
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: 'xlive[flow] ${{ github.ref_name }}'
+          releaseBody: 'Desktop builds of xlive[flow]. Or use it in your browser: https://openflowfm.github.io/xlive/'
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}
