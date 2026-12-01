@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Checkbox, Group, Modal, Region, Segmented, Sheet, Stack, StatusDot, Surface, Text, resolveSkin, useSkin, useSystemMode } from '@satoramoto/zen';
+import { Button, Checkbox, Group, Modal, Segmented, Sheet, Stack, StatusDot, Surface, Text, resolveSkin, useSkin, useSystemMode } from '@satoramoto/zen';
 import { backend, isApp, type Dest, type Item, type Location, type Progress } from './backend';
 import { hms, outputBytes } from './engine/core.js';
 import { ThemeChooser } from './Themes';
@@ -123,16 +123,26 @@ export function App() {
 
   return (
     <div className="xl-page" data-app={isApp || undefined} data-view={view === 1 ? 'console' : undefined} style={desk ? { background: desk } : undefined}>
+      {/* One header: brand, open, the session, its transport, the view, settings. */}
       <header className="xl-head" data-tauri-drag-region>
         <a className="xl-brand" href="./" aria-label="xlive[flow] home">
-          <img src="assets/icon.svg" alt="" width={24} height={24} />
+          <img src="assets/icon.svg" alt="" width={22} height={22} />
           <Text role="heading" weight="strong">xlive<span className="xl-flow">[flow]</span></Text>
         </a>
-        <Stack direction="row" gap={2} align="center">
-          <Button label="How it works" variant="quiet" onPress={() => setSheet('how')} />
-          <Button label="Theme" variant="quiet" popup="dialog" onPress={() => setSheet('settings')} />
-          {!isApp && <Downloads />}
-        </Stack>
+        <Button label="Open Location" variant="secondary" disabled={!backend.canOpen || busy} onPress={open} tip="Open an SD card, a folder of recordings, or one recording's folder" />
+        {cur && s ? (
+          <>
+            <div className="xl-head-session" data-tauri-drag-region title={facts(cur)}>
+              <Text role="label" weight="strong" truncate>{title(s)}</Text>
+              <Text role="caption" tone="secondary" tabular truncate>{facts(cur)}</Text>
+            </div>
+            <Transport engine={engine} markers={s.markers} duration={s.duration} />
+            <Segmented label="View" items={['Channels', 'Console']} index={view} onChange={setView} />
+          </>
+        ) : <span className="xl-head-fill" data-tauri-drag-region />}
+        <Button label="?" size="icon" variant="quiet" name="How it works" tip="How it works" onPress={() => setSheet('how')} />
+        <Button label="Theme" variant="quiet" popup="dialog" onPress={() => setSheet('settings')} />
+        {!isApp && <Downloads />}
       </header>
 
       {!isApp && (
@@ -143,33 +153,16 @@ export function App() {
       )}
 
       <Surface layer="base" border className="xl-window">
-        <Region name="Sessions" label="Sessions" fit="fill" className="xl-side"
-          aside={<Button label="Open Location" variant="quiet" disabled={!backend.canOpen || busy} onPress={open} tip="Open an SD card, a folder of recordings, or one recording's folder" />}>
+        <nav className="xl-side" aria-label="Sessions">
           <Sidebar items={items} cur={cur} busy={busy} onSelect={select} />
           {!isApp && <Button label="Try a demo session" variant="quiet" disabled={busy} onPress={() => backend.demo()} />}
-        </Region>
+        </nav>
 
         {!cur || !s || !st ? (
           <Empty onOpen={open} />
         ) : (
-          <Region name={title(s)} label={title(s)} fit="fill" className="xl-main"
-            aside={
-              <Group name="View" label={false} direction="row" gap={2} align="center">
-                {view === 0 && (['All', 'None', 'With signal'] as const).map((l, i) => (
-                  <Button key={l} label={l} variant="quiet" disabled={busy}
-                    onPress={() => patch(cur.key, (x) => ({ ...x, touched: true,
-                      sel: i === 0 ? new Set(Array.from({ length: s.channels }, (_, c) => c)) : i === 1 ? new Set<number>() : withSignal(x.levels ?? []) }))} />
-                ))}
-                <Segmented label="View" items={['Channels', 'Console']} index={view} onChange={setView} />
-              </Group>
-            }>
-            <Text role="caption" tone="secondary" className="xl-facts">
-              {[s.name && s.started && `Recorded ${title({ ...s, name: '' })}`, hms(s.duration), `${s.channels} channels`, `${s.sampleRate / 1000} kHz`,
-                `${s.fileCount} file${s.fileCount === 1 ? '' : 's'} · ${gb(s.inputBytes)}`, s.markers.length ? `${s.markers.length} markers` : '', `${cur.location.name}/${s.id}`]
-                .filter(Boolean).join('  ·  ')}
-            </Text>
+          <section className="xl-main" aria-label={title(s)}>
             {s.warnings.map((w) => <Text key={w} role="caption" tone="warning">{w}</Text>)}
-            <Transport engine={engine} markers={s.markers} duration={s.duration} />
             {view === 1 && engine ? <ConsoleView engine={engine} live={live.length ? live : Array.from({ length: s.channels }, (_, c) => c)}
                 onChange={() => saveSoon(engine, s.id)}
                 onName={(c, v) => patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; return { ...x, names }; })} /> : (
@@ -182,6 +175,15 @@ export function App() {
             </div>
             )}
             <div className="xl-bar">
+              {view === 0 && (
+                <Group name="Select" label={false} direction="row" gap={1} align="center">
+                  {(['All', 'None', 'With signal'] as const).map((l, i) => (
+                    <Button key={l} label={l} variant="quiet" disabled={busy}
+                      onPress={() => patch(cur.key, (x) => ({ ...x, touched: true,
+                        sel: i === 0 ? new Set(Array.from({ length: s.channels }, (_, c) => c)) : i === 1 ? new Set<number>() : withSignal(x.levels ?? []) }))} />
+                  ))}
+                </Group>
+              )}
               <Segmented label="Bit depth" items={['24-bit', '32-bit']} index={bits === 24 ? 0 : 1} disabled={busy} onChange={(i) => setBits(i ? 32 : 24)} />
               {isApp && <Segmented label="Save to" items={['Desktop', 'SD card', 'Choose…']} index={DESTS.indexOf(dest)} disabled={busy} onChange={(i) => setDest(DESTS[i])} />}
               <div className="xl-status">
@@ -191,7 +193,7 @@ export function App() {
                 : <Button label={isApp && dest !== 'custom' ? 'Export stems' : 'Export stems…'} variant="primary" strong
                     disabled={!n || !backend.canExport(cur)} onPress={doExport} />}
             </div>
-          </Region>
+          </section>
         )}
       </Surface>
 
@@ -228,6 +230,14 @@ const when = (started: string | null) => {
     time: d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
   };
 };
+
+/** A session's details on one line: length, channels, rate, files, where it is. */
+function facts(it: Item) {
+  const s = it.session;
+  return [s.name && s.started && `Recorded ${title({ ...s, name: '' })}`, hms(s.duration), `${s.channels} ch`, `${s.sampleRate / 1000} kHz`,
+    `${s.fileCount} file${s.fileCount === 1 ? '' : 's'} · ${gb(s.inputBytes)}`, s.markers.length ? `${s.markers.length} markers` : '', `${it.location.name}/${s.id}`]
+    .filter(Boolean).join(' · ');
+}
 
 /** A session's title: its name, else when it was recorded. */
 function title(s: Item['session']) {
@@ -383,13 +393,9 @@ function Downloads() {
       .catch(() => setLinks({}));
   }, []);
   const go = (url?: string) => () => window.open(url ?? `${REPO}/releases`, '_blank', 'noopener');
-  const soon = links !== null && !links.mac && !links.win;
-  return (
-    <Group name="Download" label={false} direction="row" gap={1} align="center">
-      <Button label={soon ? 'Mac (soon)' : 'Mac'} variant="secondary" onPress={go(links?.mac)} tip="Download the desktop app for macOS" />
-      <Button label={soon ? 'Windows (soon)' : 'Windows'} variant="secondary" onPress={go(links?.win)} tip="Download the desktop app for Windows" />
-      <Button label="GitHub" variant="quiet" onPress={go(REPO)} />
-    </Group>
-  );
+  // One button: the installer for this computer when there is one, else the releases page.
+  const mac = /Mac/.test(navigator.platform);
+  const url = links ? (mac ? links.mac : links.win) : undefined;
+  return <Button label={url ? 'Get the app' : 'App (soon)'} variant="secondary" onPress={go(url)} tip="The desktop app for macOS and Windows" />;
 }
 
