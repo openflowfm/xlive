@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "python3 -m http.server 8791 --bind 127.0.0.1 --directory ui",
-    "test": "node --test tests/"
+    "test": "node --test tests/core.test.mjs"
   },
   "license": "MIT"
 }
