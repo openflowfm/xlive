@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Checkbox, Group, Modal, Region, Segmented, Sheet, Stack, StatusDot, Surface, Text, ThemeSettings } from '@satoramoto/zen';
-import { backend, isApp, type Dest, type Item, type Progress } from './backend';
+import { backend, isApp, type Dest, type Item, type Location, type Progress } from './backend';
 import { hms, outputBytes } from './engine/core.js';
 
 const REPO = 'https://github.com/openflowfm/xlive';
@@ -111,26 +111,16 @@ export function App() {
       )}
 
       <Surface layer="base" border className="xl-window">
-        <Region name="Sessions" label="Sessions" fit="fill" className="xl-side">
-          <div className="xl-list">
-            {items.length === 0 && <Text role="caption" tone="muted">No card open yet.</Text>}
-            {items.map((it) => (
-              <Button key={it.key} size="band" variant="quiet" chosen={it === cur} disabled={busy && it !== cur}
-                label={`${it.session.name || it.session.started || it.session.id}`}
-                tip={`${hms(it.session.duration)} · ${it.session.channels} ch · ${it.demo ? 'demo' : it.session.volume}`}
-                onPress={() => select(it)} />
-            ))}
-          </div>
-          <Group name="Open" label={false} direction="column" gap={1}>
-            <Button label={isApp ? 'Open folder…' : 'Open SD card…'} variant="primary" disabled={!backend.canOpen || busy} onPress={open} />
-            {!isApp && <Button label="Try a demo session" variant="quiet" disabled={busy} onPress={() => backend.demo()} />}
-          </Group>
+        <Region name="Sessions" label="Sessions" fit="fill" className="xl-side"
+          aside={<Button label="Open Location" variant="quiet" disabled={!backend.canOpen || busy} onPress={open} tip="Open an SD card, a folder of recordings, or one recording's folder" />}>
+          <Sidebar items={items} cur={cur} busy={busy} onSelect={select} />
+          {!isApp && <Button label="Try a demo session" variant="quiet" disabled={busy} onPress={() => backend.demo()} />}
         </Region>
 
         {!cur || !s || !st ? (
           <Empty onOpen={open} />
         ) : (
-          <Region name={s.name || `Session ${s.id}`} label={s.name || `Session ${s.id}`} fit="fill" className="xl-main"
+          <Region name={title(s)} label={title(s)} fit="fill" className="xl-main"
             aside={
               <Group name="Select" label={false} direction="row" gap={1} align="center">
                 {(['All', 'None', 'With signal'] as const).map((l, i) => (
@@ -141,8 +131,8 @@ export function App() {
               </Group>
             }>
             <Text role="caption" tone="secondary" className="xl-facts">
-              {[s.started && `Recorded ${s.started.slice(0, 16)}`, hms(s.duration), `${s.channels} channels`, `${s.sampleRate / 1000} kHz`,
-                `${s.fileCount} file${s.fileCount === 1 ? '' : 's'} · ${gb(s.inputBytes)}`, s.markers.length ? `${s.markers.length} markers` : '']
+              {[s.name && s.started && `Recorded ${title({ ...s, name: '' })}`, hms(s.duration), `${s.channels} channels`, `${s.sampleRate / 1000} kHz`,
+                `${s.fileCount} file${s.fileCount === 1 ? '' : 's'} · ${gb(s.inputBytes)}`, s.markers.length ? `${s.markers.length} markers` : '', `${cur.location.name}/${s.id}`]
                 .filter(Boolean).join('  ·  ')}
             </Text>
             {s.warnings.map((w) => <Text key={w} role="caption" tone="warning">{w}</Text>)}
@@ -180,6 +170,67 @@ export function App() {
         </Sheet>
       )}
       {sheet === 'how' && <How onClose={() => setSheet(null)} />}
+    </div>
+  );
+}
+
+const KIND: Record<Location['kind'], string> = { card: 'SD card', folder: 'Folder', session: 'Recording folder', demo: 'Demo' };
+const when = (started: string | null) => {
+  if (!started) return null;
+  const d = new Date(started.replace(' ', 'T'));
+  return isNaN(+d) ? started : {
+    day: d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }),
+    time: d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
+  };
+};
+
+/** A session's title: its name, else when it was recorded. */
+function title(s: Item['session']) {
+  if (s.name) return s.name;
+  const w = when(s.started);
+  return w && typeof w === 'object' ? `${w.day} · ${w.time}` : (w ?? `Session ${s.id}`);
+}
+
+/** Sessions grouped by where they were found, newest first, each with its length, size and markers. */
+function Sidebar({ items, cur, busy, onSelect }: { items: Item[]; cur: Item | null; busy: boolean; onSelect(it: Item): void }) {
+  if (!items.length)
+    return (
+      <div className="xl-list">
+        <Text role="caption" tone="muted">{isApp ? 'Insert a card, or open a location.' : 'Nothing open yet.'}</Text>
+      </div>
+    );
+  const groups: { loc: Location; items: Item[] }[] = [];
+  for (const it of items) {
+    const g = groups.find((x) => x.loc.key === it.location.key);
+    if (g) g.items.push(it); else groups.push({ loc: it.location, items: [it] });
+  }
+  return (
+    <div className="xl-list">
+      {groups.map(({ loc, items: its }) => (
+        <section key={loc.key} className="xl-loc" aria-label={`${KIND[loc.kind]} ${loc.name}`}>
+          <div className="xl-loc-head">
+            <StatusDot hue={loc.kind === 'card' ? 'ok' : 't'} hollow={loc.kind !== 'card'} name={KIND[loc.kind]} />
+            <Text role="label" truncate className="xl-loc-name">{loc.name}</Text>
+            <Text role="caption" tone="muted">{KIND[loc.kind]}</Text>
+            {loc.closable && <Button label="×" size="icon" variant="quiet" name={`Close ${loc.name}`} title={`Close ${loc.name}`} disabled={busy} onPress={() => backend.close(loc)} />}
+          </div>
+          {its.map((it) => {
+            const s = it.session, w = when(s.started), on = it === cur;
+            return (
+              <button key={it.key} type="button" className="xl-sess" aria-current={on || undefined} disabled={busy && !on} onClick={() => onSelect(it)}>
+                <Text role="body" weight="strong" truncate>{s.name || (typeof w === 'object' && w ? w.day : w) || s.id}</Text>
+                <Text role="caption" tone="secondary" tabular truncate>
+                  {[s.name && typeof w === 'object' && w ? w.day : null, typeof w === 'object' && w ? w.time : null].filter(Boolean).join(' · ') || s.id}
+                </Text>
+                <Text role="caption" tone="muted" tabular truncate>
+                  {hms(s.duration)} · {s.channels} ch · {gb(s.inputBytes)}{s.markers.length ? ` · ${s.markers.length} markers` : ''}
+                </Text>
+                {s.warnings.length > 0 && <Text role="caption" tone="warning" truncate>{s.warnings.length} warning{s.warnings.length > 1 ? 's' : ''}</Text>}
+              </button>
+            );
+          })}
+        </section>
+      ))}
     </div>
   );
 }
@@ -241,11 +292,11 @@ function Empty({ onOpen }: { onOpen(): void }) {
       <Stack gap={3} align="center">
         <Text role="heading">{isApp ? 'Insert your WING’s SD card' : 'Open your WING’s SD card'}</Text>
         <Text role="body" tone="secondary">
-          {isApp ? 'Cards with an X_LIVE folder show up here on their own. Or open any folder holding X-Live sessions.'
-            : 'Choose the card itself, its X_LIVE folder, or a single session folder. Your browser will ask to let this page read it.'}
+          {isApp ? 'Cards with an X_LIVE folder show up here on their own. Or open any location: a card, a folder of recordings, or one recording’s own folder.'
+            : 'Open the card itself, a folder of recordings, or one recording’s own folder (the one holding SE_LOG.BIN). Your browser will ask to let this page read it.'}
         </Text>
         <Stack direction="row" gap={2}>
-          <Button label={isApp ? 'Open folder…' : 'Open SD card…'} variant="primary" disabled={!backend.canOpen} onPress={onOpen} />
+          <Button label="Open Location" variant="primary" disabled={!backend.canOpen} onPress={onOpen} />
           {!isApp && <Button label="Try a demo" variant="quiet" onPress={() => backend.demo()} />}
         </Stack>
         <Text role="caption" tone={backend.canOpen ? 'muted' : 'warning'}>

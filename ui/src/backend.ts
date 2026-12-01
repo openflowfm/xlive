@@ -11,7 +11,9 @@ export interface Session {
   markers: { frame: number; seconds: number }[]; warnings: string[]; volume?: string;
   path?: string; volumeFree?: number | null; [k: string]: unknown;
 }
-export interface Item { key: string; session: Session; demo?: boolean; names?: string[]; [k: string]: unknown }
+/** Where a session was found: a card, a folder holding sessions, or one session's own folder. */
+export interface Location { key: string; name: string; kind: 'card' | 'folder' | 'session' | 'demo'; closable: boolean }
+export interface Item { key: string; session: Session; location: Location; demo?: boolean; names?: string[]; [k: string]: unknown }
 export interface Progress { done: number; total: number; rate: number; elapsed: number; fileIndex: number; fileCount: number }
 export type Dest = 'desktop' | 'card' | 'custom';
 export interface ExportCallbacks { progress(p: Progress): void; done(where: string, elapsed: number, reveal?: () => void): void; failed(message: string): void; cancelled(): void }
@@ -25,6 +27,8 @@ export interface Backend {
   watch(onItems: (items: Item[], select?: Item) => void): void;
   open(): Promise<void>;
   demo(): Promise<Item>;
+  /** Forget a location opened by hand (cards the app finds itself come back on the next scan). */
+  close(location: Location): void;
   levels(item: Item): Promise<(number | null)[]>;
   export(item: Item, channels: [number, string][], bits: number, dest: Dest, cb: ExportCallbacks): Promise<void>;
   cancel(): void;
@@ -36,7 +40,7 @@ const T = (window as any).__TAURI__;
 async function demoItem(): Promise<Item> {
   const files = demoFiles();
   const session = await loadSession('DEMO', files, { volume: 'Demo' });
-  return { key: 'demo', demo: true, session, files, names: demoNames.slice() };
+  return { key: 'demo', demo: true, session, files, names: demoNames.slice(), location: { key: 'demo', name: 'Demo', kind: 'demo', closable: true } };
 }
 
 const byDate = (a: Item, b: Item) => (b.session.started || '').localeCompare(a.session.started || '');
@@ -58,6 +62,10 @@ function browserBackend(): Backend {
       const dir: FileSystemDirectoryHandle = await (window as any).showDirectoryPicker({ id: 'xlive-card', mode: 'read' });
       const found = await findSessionDirs(dir);
       if (!found.length) throw new Error(`No X-Live sessions in “${dir.name}”. Choose the SD card, its X_LIVE folder, or a session folder (one containing SE_LOG.BIN).`);
+      let kind: Location['kind'] = 'folder';
+      if (found.length === 1 && (await found[0].dir.isSameEntry(dir))) kind = 'session';
+      else { try { await dir.getDirectoryHandle('X_LIVE'); kind = 'card'; } catch { /* a plain folder */ } }
+      const location: Location = { key: `${dir.name}#${items.length}`, name: dir.name, kind, closable: true };
       let first: Item | undefined;
       for (const f of found) {
         const key = f.path.join('/');
@@ -65,7 +73,7 @@ function browserBackend(): Backend {
         if (old) { first ??= old; continue; }
         const files = await filesFromHandles(f.entries);
         const session = await loadSession(f.dir.name, files, { volume: f.path[0] });
-        const it: Item = { key, session, files, entries: f.entries, dirHandle: f.dir, root: dir };
+        const it: Item = { key, session, location, files, entries: f.entries, dirHandle: f.dir, root: dir };
         items.push(it); first ??= it;
       }
       items.sort(byDate); notify([...items], first);
@@ -101,6 +109,7 @@ function browserBackend(): Backend {
       };
       w.postMessage({ demo: !!it.demo, entries: it.entries, session: it.session, channels, bits, outDir });
     },
+    close(loc) { items = items.filter((i) => i.location.key !== loc.key); notify([...items]); },
     cancel() {
       if (!job) return;
       const { w, base, label } = job; job = null; w.terminate();
@@ -117,13 +126,26 @@ function appBackend(): Backend {
   let notify: (items: Item[], select?: Item) => void = () => {};
   let busy = false;
 
+  // A session's location: the hand-opened root it came from, else the card it sits on.
+  function locationOf(s: Session): Location {
+    const path = String(s.path ?? '');
+    const root = roots.filter((r) => path === r || path.startsWith(r.replace(/[\\/]$/, '') + (path.includes('\\') ? '\\' : '/'))).sort((a, b) => b.length - a.length)[0];
+    if (root) {
+      const name = root.split(/[\\/]/).filter(Boolean).pop() ?? root;
+      return { key: root, name, kind: root === path ? 'session' : 'folder', closable: true };
+    }
+    const vr = String(s.volumeRoot ?? '');
+    return { key: vr, name: String(s.volume || vr), kind: 'card', closable: false };
+  }
+
   async function scan(selectFrom?: string) {
     const r = await T.core.invoke('scan', { extra: roots });
     desktopFree = r.desktopFree ?? null;
     const next: Item[] = items.filter((i) => i.demo);
     for (const s of r.sessions as Session[]) {
       const old = items.find((i) => i.key === s.path);
-      next.push(old ? Object.assign(old, { session: s }) : { key: s.path!, session: s });
+      const location = locationOf(s);
+      next.push(old ? Object.assign(old, { session: s, location }) : { key: s.path!, session: s, location });
     }
     items = next.sort(byDate);
     const pick = selectFrom ? items.find((i) => i.key.startsWith(selectFrom)) : undefined;
@@ -174,6 +196,12 @@ function appBackend(): Backend {
       busy = true;
       try { await T.core.invoke('export', { path: it.session.path, channels, bits, dest, custom }); }
       catch (e) { finish(); throw e instanceof Error ? e : new Error(String(e)); }
+    },
+    close(loc) {
+      const i = roots.indexOf(loc.key);
+      if (i >= 0) roots.splice(i, 1);
+      items = items.filter((it) => it.location.key !== loc.key || it.location.kind === 'card');
+      notify([...items]);
     },
     cancel() { T.core.invoke('cancel_export'); },
   };

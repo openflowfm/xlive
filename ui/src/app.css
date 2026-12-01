@@ -87,3 +87,23 @@ body { overflow: hidden; background: var(--surface-0); }
 @media (prefers-reduced-motion: reduce) { .xl-meter-rail i, .xl-progress-rail i { transition: none; } }
 /* The regions' bodies take the window's height, so the grid scrolls and the bar stays put. */
 .xl-side > .lib-region__body, .xl-main > .lib-region__body { flex: 1; min-height: 0; }
+
+/* Both regions' heads are one height, so the sidebar's and the session's headers line up. */
+.xl-window > .lib-region > .lib-region__head { min-height: calc(var(--control-h) + 2 * var(--space-3)); box-sizing: border-box; align-items: center; }
+
+/* The sidebar: one group per location, a row per session. */
+.xl-loc { display: flex; flex-direction: column; gap: var(--space-1); }
+.xl-loc + .xl-loc { margin-top: var(--space-3); padding-top: var(--space-3); border-top: var(--border-width) solid var(--border); }
+.xl-loc-head { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-h); }
+.xl-loc-name { flex: 1; min-width: 0; }
+.xl-sess {
+  all: unset; box-sizing: border-box; cursor: pointer;
+  display: flex; flex-direction: column; gap: 1px;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  border-left: 2px solid transparent;
+}
+.xl-sess:hover { background: var(--surface-1); }
+.xl-sess[aria-current] { background: var(--surface-2); border-left-color: var(--accent); }
+.xl-sess:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: var(--focus-ring-offset); }
+.xl-sess:disabled { cursor: default; opacity: .5; }
