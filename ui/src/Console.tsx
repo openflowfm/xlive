@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Button, Fader, Knob, StatusDot, Text } from '@satoramoto/zen';
+import { Button, Fader, Knob, StatusDot, Surface, Text } from '@satoramoto/zen';
 import { Console as Engine, MASTER, faderDb, type MasterState, type StripState } from './audio/console';
 import { hms } from './engine/core.js';
 
@@ -73,13 +73,13 @@ function VU({ value, label }: { value: number; label: string }) {
   const SEG = 24;
   const lit = Math.round(value * SEG);
   return (
-    <span className="xl-vu" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={1} aria-valuenow={+value.toFixed(2)}>
+    <Surface as="span" material="well" className="xl-vu" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={1} aria-valuenow={+value.toFixed(2)}>
       {Array.from({ length: SEG }, (_, i) => {
         const n = SEG - 1 - i; // top segment first
         const zone = n >= SEG - 2 ? 'red' : n >= SEG - 5 ? 'amber' : 'green';
         return <i key={i} data-zone={zone} data-on={n < lit || undefined} />;
       })}
-    </span>
+    </Surface>
   );
 }
 
@@ -88,7 +88,7 @@ function K({ label, value, min, max, step, text, center, onChange, hue }: {
   label: string; value: number; min: number; max: number; step: number; text: string; center?: boolean; hue?: 1 | 2 | 3 | 4 | 5; onChange(v: number): void;
 }) {
   return (
-    <Knob label={label} value={text} fraction={(value - min) / (max - min)} origin={center ? 'center' : 'min'} hue={hue}
+    <Knob label={label} value="" tip={`${label} ${text}`} name={`${label} ${text}`} fraction={(value - min) / (max - min)} origin={center ? 'center' : 'min'} hue={hue}
       onstep={(d) => onChange(clamp(Math.round((value + d * step) / step) * step, min, max))}
       onpress={() => center && onChange(0)} />
   );
@@ -99,19 +99,19 @@ const db = (v: number) => (v <= -36 ? 'Kill' : signed(v));
 /** One input module, top to bottom as on a Tascam Model 16: trim, EQ and the one-knob comp, echo sends, pan, mute/solo, the fader with its meter beside it, label. */
 function Strip({ c, x, level, set }: { c: number; x: StripState; level: number; set(p: Partial<StripState>): void }) {
   return (
-    <div className="xl-strip" data-muted={x.mute || undefined}>
+    <Surface layer="raised" border className="xl-strip" data-muted={x.mute || undefined}>
       <div className="xl-sec">
-        <K label="Trim" value={x.trim} min={-24} max={24} step={0.5} center text={signed(x.trim)} onChange={(v) => set({ trim: v })} />
+        <K label="Gain" value={x.trim} min={-24} max={24} step={0.5} center text={signed(x.trim)} onChange={(v) => set({ trim: v })} />
       </div>
       <div className="xl-sec" aria-label="EQ">
-        <K label="High" value={x.high} min={-36} max={12} step={0.5} center hue={1} text={db(x.high)} onChange={(v) => set({ high: v })} />
+        <K label="Hi" value={x.high} min={-36} max={12} step={0.5} center hue={1} text={db(x.high)} onChange={(v) => set({ high: v })} />
         <K label="Mid" value={x.mid} min={-36} max={12} step={0.5} center hue={1} text={db(x.mid)} onChange={(v) => set({ mid: v })} />
-        <K label="Low" value={x.low} min={-36} max={12} step={0.5} center hue={1} text={db(x.low)} onChange={(v) => set({ low: v })} />
+        <K label="Lo" value={x.low} min={-36} max={12} step={0.5} center hue={1} text={db(x.low)} onChange={(v) => set({ low: v })} />
         <K label="Comp" value={x.comp} min={0} max={100} step={2} hue={2} text={x.comp ? `${x.comp}` : 'Off'} onChange={(v) => set({ comp: v })} />
       </div>
       <div className="xl-sec" aria-label="Echo sends">
         <K label="Rev" value={x.reverb} min={0} max={100} step={2} hue={3} text={`${x.reverb}`} onChange={(v) => set({ reverb: v })} />
-        <K label="Delay" value={x.delay} min={0} max={100} step={2} hue={4} text={`${x.delay}`} onChange={(v) => set({ delay: v })} />
+        <K label="Dly" value={x.delay} min={0} max={100} step={2} hue={4} text={`${x.delay}`} onChange={(v) => set({ delay: v })} />
       </div>
       <div className="xl-sec">
         <K label="Pan" value={x.pan} min={-100} max={100} step={2} center text={x.pan === 0 ? 'C' : x.pan < 0 ? `L${-x.pan}` : `R${x.pan}`} onChange={(v) => set({ pan: v })} />
@@ -124,12 +124,12 @@ function Strip({ c, x, level, set }: { c: number; x: StripState; level: number; 
         <Fader name={`${x.name || `Channel ${c + 1}`} level`} value={faderDb(x.fader)} level={x.fader} meter={level} kind="part" fillHeight onlevel={(v) => set({ fader: v })} />
         <VU value={level} label={`Channel ${c + 1} level`} />
       </div>
-      <label className="xl-scribble" title="Name this track">
+      <Surface as="label" material="screen" className="xl-scribble" title="Name this track">
         <Text role="caption" tabular>{c + 1}</Text>
         <input value={x.name} placeholder={`Ch ${c + 1}`} spellCheck={false} aria-label={`Name for channel ${c + 1}`}
           onChange={(e) => set({ name: e.target.value })} />
-      </label>
-    </div>
+      </Surface>
+    </Surface>
   );
 }
 
@@ -138,21 +138,21 @@ function Return({ name, level, fader, mute, hue, onFader, onMute, children }: {
   name: string; level: number; fader: number; mute: boolean; hue: 3 | 4; onFader(v: number): void; onMute(): void; children: ReactNode;
 }) {
   return (
-    <div className="xl-strip xl-strip-return" data-muted={mute || undefined} data-hue={hue}>
+    <Surface layer="raised" border className="xl-strip xl-strip-return" data-muted={mute || undefined} data-hue={hue}>
       <div className="xl-sec xl-sec-grow" aria-label={`${name} controls`}>{children}</div>
       <div className="xl-strip-ms"><Button label="M" size="icon" on={mute} pressed={mute} name={`Mute ${name} return`} onPress={onMute} /></div>
       <div className="xl-strip-fader">
         <Fader name={`${name} return`} value={faderDb(fader)} level={fader} meter={level} kind="group" fillHeight onlevel={onFader} />
         <VU value={level} label={`${name} return level`} />
       </div>
-      <div className="xl-scribble"><Text role="caption">Ret</Text><Text role="label" truncate>{name}</Text></div>
-    </div>
+      <Surface as="span" material="screen" className="xl-scribble"><Text role="caption">Ret</Text><Text role="label" truncate>{name}</Text></Surface>
+    </Surface>
   );
 }
 
 function Master({ m, level, set }: { m: MasterState; level: number; set(p: Partial<MasterState>): void }) {
   return (
-    <div className="xl-strip xl-strip-master">
+    <Surface layer="raised" border className="xl-strip xl-strip-master">
       <div className="xl-sec xl-sec-grow">
         <StatusDot hue={level > 0.97 ? 'd' : level > 0.01 ? 'ok' : 't'} glow={level > 0.01} name="Signal" />
       </div>
@@ -160,8 +160,8 @@ function Master({ m, level, set }: { m: MasterState; level: number; set(p: Parti
         <Fader name="Master level" value={faderDb(m.fader)} level={m.fader} meter={level} kind="master" fillHeight onlevel={(v) => set({ fader: v })} />
         <VU value={level} label="Master level" />
       </div>
-      <div className="xl-scribble"><Text role="caption">L+R</Text><Text role="label">Master</Text></div>
-    </div>
+      <Surface as="span" material="screen" className="xl-scribble"><Text role="caption">L+R</Text><Text role="label">Master</Text></Surface>
+    </Surface>
   );
 }
 
@@ -179,7 +179,7 @@ export function ConsoleView({ engine, live, onChange, onName }: { engine: Engine
       </div>
       <div className="xl-bus">
         <Return name="Reverb" hue={3} level={meters.reverb} fader={m.reverbReturn} mute={m.reverbMute} onFader={(v) => setM({ reverbReturn: v })} onMute={() => setM({ reverbMute: !m.reverbMute })}>
-          <K label="Decay" value={m.reverbDecay} min={0.2} max={8} step={0.1} hue={3} text={`${m.reverbDecay.toFixed(1)}s`} onChange={(v) => setM({ reverbDecay: v })} />
+          <K label="Dcy" value={m.reverbDecay} min={0.2} max={8} step={0.1} hue={3} text={`${m.reverbDecay.toFixed(1)}s`} onChange={(v) => setM({ reverbDecay: v })} />
           <K label="Tone" value={m.reverbTone} min={0} max={100} step={2} hue={3} text={`${m.reverbTone}`} onChange={(v) => setM({ reverbTone: v })} />
         </Return>
         <Return name="Delay" hue={4} level={meters.delay} fader={m.delayReturn} mute={m.delayMute} onFader={(v) => setM({ delayReturn: v })} onMute={() => setM({ delayMute: !m.delayMute })}>

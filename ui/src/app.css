@@ -139,11 +139,10 @@ html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: tr
 .xl-bus { flex: none; display: flex; gap: 2px; padding-left: var(--space-2); border-left: var(--border-width) solid var(--border-strong); overflow-y: auto; }
 .xl-strip {
   flex: none; width: 66px; display: flex; flex-direction: column; align-items: stretch; gap: 2px;
-  padding: var(--space-1) 3px; border-radius: var(--radius-control);
-  background: var(--surface-1); box-shadow: inset 0 0 0 var(--border-width) var(--border);
+  padding: var(--space-1) 3px;
 }
 .xl-strip[data-muted] .xl-strip-fader, .xl-strip[data-muted] .xl-vu { opacity: .45; }
-.xl-strip-return, .xl-strip-master { width: 72px; background: var(--surface-2); }
+.xl-strip-return, .xl-strip-master { width: 72px; }
 .xl-sec { display: flex; flex-direction: column; align-items: center; padding: 2px 0; border-top: var(--border-width) solid var(--border); }
 .xl-sec-grow { flex: none; }
 .xl-strip .yh-knob { --yh-knob-ring: 26px; padding: 0; gap: 0; grid-template-rows: auto auto; }
@@ -151,10 +150,9 @@ html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: tr
 .xl-strip-fader { flex: 1; min-height: 110px; display: flex; justify-content: center; gap: 3px; align-items: stretch; }
 .xl-scribble {
   display: flex; flex-direction: column; align-items: center; gap: 0; padding: 2px; min-width: 0;
-  border-radius: 2px; background: var(--text-1); color: var(--surface-0);
 }
-.xl-scribble > * { color: inherit !important; max-width: 100%; }
-.xl-vu { flex: none; width: 6px; display: flex; flex-direction: column; gap: 1px; padding: 1px; border-radius: 2px; background: var(--surface-0); }
+.xl-scribble > * { max-width: 100%; }
+.xl-vu { flex: none; width: 7px; display: flex; flex-direction: column; gap: 1px; padding: 1px; }
 .xl-vu i { flex: 1; min-height: 2px; border-radius: 1px; background: color-mix(in oklab, var(--success) 18%, var(--surface-2)); transition: background .06s; }
 .xl-vu i[data-zone="amber"] { background: color-mix(in oklab, var(--warning) 18%, var(--surface-2)); }
 .xl-vu i[data-zone="red"] { background: color-mix(in oklab, var(--danger) 18%, var(--surface-2)); }
@@ -164,6 +162,19 @@ html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: tr
 /* The console wants the height: the landing line steps aside while it is open. */
 .xl-page[data-view="console"] .xl-intro { display: none; }
 .xl-scribble { cursor: text; }
-.xl-scribble input { all: unset; box-sizing: border-box; width: 100%; text-align: center; font: inherit; font-family: var(--font-sans); font-size: var(--size-label, 11px); font-weight: var(--weight-strong); color: var(--surface-0); }
-.xl-scribble input::placeholder { color: color-mix(in oklab, var(--surface-0) 55%, transparent); font-weight: var(--weight-body); }
+.xl-scribble input { all: unset; box-sizing: border-box; width: 100%; text-align: center; font: inherit; font-family: var(--font-sans); font-size: var(--size-label, 11px); font-weight: var(--weight-strong); color: var(--text-1); }
+.xl-scribble input::placeholder { color: var(--text-4); font-weight: var(--weight-body); }
 .xl-mixstate { white-space: nowrap; }
+
+/* Console labels as a console prints them: small spaced capitals hugging the knob, no readouts
+   (the value is in the knob's tooltip while you turn it). */
+.xl-strip .yh-knob { --yh-knob-ring: 24px; grid-template-rows: auto auto; gap: 1px; padding: 1px 0; }
+.xl-strip .yh-knob__label { font-size: 8px; line-height: 1; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); }
+.xl-strip .yh-knob__value, .xl-strip .yh-knob__code { display: none; }
+.xl-sec { padding: 1px 0; gap: 0; }
+.xl-strip .yh-fader__value { font-size: 9px; letter-spacing: .02em; }
+.xl-strip .lib-button { min-height: 18px; height: 18px; font-size: 9px; }
+.xl-scribble { padding: 1px 2px; }
+.xl-scribble input { font-size: 9px; text-transform: uppercase; letter-spacing: .04em; }
+.xl-strip { width: 56px; }
+.xl-strip-return, .xl-strip-master { width: 60px; }
