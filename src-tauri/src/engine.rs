@@ -291,6 +291,28 @@ pub fn preview_levels(s: &Session, points: u64, seconds: f64) -> Res<Vec<Option<
     Ok(peaks.into_iter().map(|p| if p == 0 { None } else { Some((200.0 * (p as f64 / full).log10()).round() / 10.0) }).collect())
 }
 
+/// `frames` interleaved frames from absolute frame `start`, across file splits (for the preview player).
+pub fn read_block(s: &Session, start: u64, frames: u64) -> Res<Vec<u8>> {
+    let ba = s.block_align as u64;
+    let mut out = Vec::with_capacity((frames * ba) as usize);
+    let (mut at, mut left, mut base) = (start, frames, 0u64);
+    for p in &s.files {
+        if left == 0 { break; }
+        if at < base + p.frames {
+            let local = at - base;
+            let k = left.min(p.frames - local);
+            let mut f = File::open(&p.path).map_err(err)?;
+            f.seek(SeekFrom::Start(p.data_offset + local * ba)).map_err(err)?;
+            let old = out.len();
+            out.resize(old + (k * ba) as usize, 0);
+            f.read_exact(&mut out[old..]).map_err(err)?;
+            at += k; left -= k;
+        }
+        base += p.frames;
+    }
+    Ok(out)
+}
+
 pub fn wav_header(data: u64, sr: u32, bits: u32) -> Vec<u8> {
     let ba = (bits / 8) as u64;
     let riff = data + HEADER_BYTES - 8;
@@ -478,6 +500,19 @@ mod tests {
             assert_eq!(stem.metadata().unwrap().len(), HEADER_BYTES + s.frames * 3);
         }
         println!("verified {} stems across {} splits", chans.len(), s.files.len() - 1);
+        // The player's block reads cross the splits the same way.
+        let f0 = s.files[0].frames;
+        let b = read_block(&s, f0 - 2, 4).unwrap();
+        let mut want = vec![0u8; 4 * s.block_align as usize];
+        let ba = s.block_align as u64;
+        let mut a = File::open(&s.files[0].path).unwrap();
+        a.seek(SeekFrom::Start(s.files[0].data_offset + (f0 - 2) * ba)).unwrap();
+        a.read_exact(&mut want[..2 * ba as usize]).unwrap();
+        let mut c = File::open(&s.files[1].path).unwrap();
+        c.seek(SeekFrom::Start(s.files[1].data_offset)).unwrap();
+        c.read_exact(&mut want[2 * ba as usize..]).unwrap();
+        assert_eq!(b, want, "read_block across the first split");
+        println!("read_block crosses splits exactly");
     }
 
     #[test]

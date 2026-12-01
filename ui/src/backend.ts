@@ -3,6 +3,7 @@
 // The UI only ever talks to a Backend.
 import { loadSession, previewLevels, sessionLabel, OUT_FOLDER } from './engine/core.js';
 import { demoFiles, demoNames } from './engine/demo.js';
+import { blockReader, type ReadBlock } from './engine/player';
 import { supported as fsaSupported, filesFromHandles, findSessionDirs, uniqueDir } from './engine/fsa.js';
 
 export interface Session {
@@ -30,6 +31,8 @@ export interface Backend {
   /** Forget a location opened by hand (cards the app finds itself come back on the next scan). */
   close(location: Location): void;
   levels(item: Item): Promise<(number | null)[]>;
+  /** Interleaved frames straight from the source, for the preview player. */
+  reader(item: Item): ReadBlock;
   export(item: Item, channels: [number, string][], bits: number, dest: Dest, cb: ExportCallbacks): Promise<void>;
   cancel(): void;
 }
@@ -37,7 +40,10 @@ export interface Backend {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const T = (window as any).__TAURI__;
 
-async function demoItem(): Promise<Item> {
+let demoOnce: Promise<Item> | null = null;
+/** The demo session, made once (React's strict mode asks twice). */
+function demoItem(): Promise<Item> { return (demoOnce ??= makeDemo()); }
+async function makeDemo(): Promise<Item> {
   const files = demoFiles();
   const session = await loadSession('DEMO', files, { volume: 'Demo' });
   return { key: 'demo', demo: true, session, files, names: demoNames.slice(), location: { key: 'demo', name: 'Demo', kind: 'demo', closable: true } };
@@ -79,13 +85,15 @@ function browserBackend(): Backend {
       items.sort(byDate); notify([...items], first);
     },
     async demo() {
-      let it = items.find((i) => i.demo);
-      if (!it) { it = await demoItem(); items.push(it); }
+      const it = await demoItem();
+      if (!items.includes(it)) items.push(it);
       notify([...items], it);
       return it;
     },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     levels: (it) => previewLevels(it.session, it.files as any),
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    reader: (it) => blockReader(it.session as any, it.files as any),
     async export(it, channels, bits, _dest, cb) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const parent: FileSystemDirectoryHandle = await (window as any).showDirectoryPicker({ id: 'xlive-out', mode: 'readwrite', startIn: 'desktop' });
@@ -170,13 +178,17 @@ function appBackend(): Backend {
       await scan(dir);
     },
     async demo() {
-      let it = items.find((i) => i.demo);
-      if (!it) { it = await demoItem(); items.push(it); }
+      const it = await demoItem();
+      if (!items.includes(it)) items.push(it);
       notify([...items], it);
       return it;
     },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     levels: (it) => (it.demo ? previewLevels(it.session, it.files as any) : T.core.invoke('levels', { path: it.session.path })),
+    reader: (it) => it.demo
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ? blockReader(it.session as any, it.files as any)
+      : async (start, frames) => new Uint8Array(await T.core.invoke('read_block', { path: it.session.path, start, frames })),
     async export(it, channels, bits, dest, cb) {
       let custom: string | null = null;
       if (dest === 'custom') {

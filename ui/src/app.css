@@ -122,3 +122,42 @@ html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: tr
 .xl-theme-ch { display: grid; grid-template-columns: auto 5ch 1fr; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); border-radius: var(--radius-control); }
 .xl-theme-ch .xl-meter-rail i { background: var(--success); }
 .xl-theme-frame > .lib-scope { min-height: 0; height: auto; background: transparent; }
+
+/* Transport */
+.xl-transport { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) 0; }
+.xl-time { min-width: 7ch; }
+.xl-scrub { position: relative; flex: 1; display: flex; align-items: center; height: var(--control-h); }
+.xl-scrub input { width: 100%; accent-color: var(--accent); margin: 0; }
+.xl-marker { all: unset; position: absolute; top: 0; width: 3px; height: 100%; margin-left: -1px; background: var(--warning); border-radius: 1px; cursor: pointer; opacity: .8; }
+.xl-marker:hover { opacity: 1; }
+
+/* Console: laid out like a 1970s Tascam. Input modules in a row, each read top to bottom
+   (meter, trim, EQ, echo sends, pan, mute/solo, a long fader, the tape-label scribble strip);
+   then the reverb and delay returns and the master. */
+.xl-console { flex: 1; min-height: 0; display: flex; gap: var(--space-2); }
+.xl-strips { flex: 1; min-width: 0; display: flex; gap: 2px; overflow: auto; padding-bottom: var(--space-1); }
+.xl-bus { flex: none; display: flex; gap: 2px; padding-left: var(--space-2); border-left: var(--border-width) solid var(--border-strong); overflow-y: auto; }
+.xl-strip {
+  flex: none; width: 66px; display: flex; flex-direction: column; align-items: stretch; gap: 2px;
+  padding: var(--space-1) 3px; border-radius: var(--radius-control);
+  background: var(--surface-1); box-shadow: inset 0 0 0 var(--border-width) var(--border);
+}
+.xl-strip[data-muted] .xl-strip-fader, .xl-strip[data-muted] .xl-vu { opacity: .45; }
+.xl-strip-return, .xl-strip-master { width: 72px; background: var(--surface-2); }
+.xl-sec { display: flex; flex-direction: column; align-items: center; padding: 2px 0; border-top: var(--border-width) solid var(--border); }
+.xl-sec-grow { flex: none; }
+.xl-strip .yh-knob { --yh-knob-ring: 26px; padding: 0; gap: 0; grid-template-rows: auto auto; }
+.xl-strip-ms { display: flex; gap: 2px; justify-content: center; padding: 2px 0; border-top: var(--border-width) solid var(--border); }
+.xl-strip-fader { flex: 1; min-height: 110px; display: flex; justify-content: center; }
+.xl-scribble {
+  display: flex; flex-direction: column; align-items: center; gap: 0; padding: 2px; min-width: 0;
+  border-radius: 2px; background: var(--text-1); color: var(--surface-0);
+}
+.xl-scribble > * { color: inherit !important; max-width: 100%; }
+.xl-vu { flex: none; width: 100%; aspect-ratio: 60 / 36; height: auto; display: block; border-radius: 3px; background: color-mix(in oklab, var(--warning) 22%, var(--surface-2)); }
+.xl-vu-scale { fill: none; stroke: var(--text-2); stroke-width: 1.2; }
+.xl-vu-red { fill: none; stroke: var(--danger); stroke-width: 2.4; }
+.xl-vu-needle { stroke: var(--text-1); stroke-width: 1.2; stroke-linecap: round; transform-origin: 30px 34px; transition: transform .12s ease-out; }
+.xl-vu-text { font: 6px var(--font-sans); fill: var(--text-3); text-anchor: middle; }
+/* The console wants the height: the landing line steps aside while it is open. */
+.xl-page[data-view="console"] .xl-intro { display: none; }

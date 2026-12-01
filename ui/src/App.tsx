@@ -3,6 +3,8 @@ import { Button, Checkbox, Group, Modal, Region, Segmented, Sheet, Stack, Status
 import { backend, isApp, type Dest, type Item, type Location, type Progress } from './backend';
 import { hms, outputBytes } from './engine/core.js';
 import { ThemeChooser } from './Themes';
+import { ConsoleView, Transport } from './Console';
+import { Console as Engine } from './audio/console';
 
 const REPO = 'https://github.com/openflowfm/xlive';
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${(b / 1e6).toFixed(0)} MB`);
@@ -27,6 +29,8 @@ export function App() {
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
   const [sheet, setSheet] = useState<'settings' | 'how' | null>(null);
   const busy = status.kind === 'running';
+  const [view, setView] = useState(0); // 0: Channels (export), 1: Console (mix)
+  const [engine, setEngine] = useState<Engine | null>(null);
   // In a browser the page stands in for the desktop the app's frosted window floats over:
   // the worn pack's own stand-in desktop, so glass packs have something to frost.
   const skin = useSkin(), system = useSystemMode();
@@ -76,6 +80,21 @@ export function App() {
   const need = s ? outputBytes(s, n, bits) : 0;
   const free = cur && isApp ? backend.free(cur, dest) : null;
 
+  // One console per open session, fed straight from the card; rebuilt when the session changes.
+  const liveKey = cur && st?.levels ? cur.key : null;
+  useEffect(() => {
+    if (!cur || !liveKey) { setEngine(null); return; }
+    const lv = state[cur.key]?.levels ?? [];
+    const live = lv.map((v, i) => (v !== null && v > -90 ? i : -1)).filter((i) => i >= 0);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const e = new Engine(cur.session as any, backend.reader(cur), live.length ? live : lv.map((_, i) => i), state[cur.key]?.names ?? []);
+    e.player.onError = (err) => setStatus({ kind: 'error', message: `Playback stopped: ${err.message}` });
+    setEngine(e);
+    return () => e.close();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveKey]);
+  const live = st?.levels ? st.levels.map((v, i) => (v !== null && v > -90 ? i : -1)).filter((i) => i >= 0) : [];
+
   const doExport = async () => {
     if (!cur || !st) return;
     const channels: [number, string][] = [...st.sel].sort((a, b) => a - b).map((c) => [c, (st.names[c] || '').trim()]);
@@ -96,7 +115,7 @@ export function App() {
   const cancel = () => { backend.cancel(); if (!isApp) setStatus({ kind: 'note', message: 'Cancelled. Partial files were removed.' }); };
 
   return (
-    <div className="xl-page" data-app={isApp || undefined} style={desk ? { background: desk } : undefined}>
+    <div className="xl-page" data-app={isApp || undefined} data-view={view === 1 ? 'console' : undefined} style={desk ? { background: desk } : undefined}>
       <header className="xl-head" data-tauri-drag-region>
         <a className="xl-brand" href="./" aria-label="xlive[flow] home">
           <img src="assets/icon.svg" alt="" width={24} height={24} />
@@ -128,12 +147,13 @@ export function App() {
         ) : (
           <Region name={title(s)} label={title(s)} fit="fill" className="xl-main"
             aside={
-              <Group name="Select" label={false} direction="row" gap={1} align="center">
-                {(['All', 'None', 'With signal'] as const).map((l, i) => (
+              <Group name="View" label={false} direction="row" gap={2} align="center">
+                {view === 0 && (['All', 'None', 'With signal'] as const).map((l, i) => (
                   <Button key={l} label={l} variant="quiet" disabled={busy}
                     onPress={() => patch(cur.key, (x) => ({ ...x, touched: true,
                       sel: i === 0 ? new Set(Array.from({ length: s.channels }, (_, c) => c)) : i === 1 ? new Set<number>() : withSignal(x.levels ?? []) }))} />
                 ))}
+                <Segmented label="View" items={['Channels', 'Console']} index={view} onChange={setView} />
               </Group>
             }>
             <Text role="caption" tone="secondary" className="xl-facts">
@@ -142,6 +162,8 @@ export function App() {
                 .filter(Boolean).join('  ·  ')}
             </Text>
             {s.warnings.map((w) => <Text key={w} role="caption" tone="warning">{w}</Text>)}
+            <Transport engine={engine} markers={s.markers} duration={s.duration} />
+            {view === 1 && engine ? <ConsoleView engine={engine} live={live.length ? live : Array.from({ length: s.channels }, (_, c) => c)} /> : (
             <div className="xl-grid">
               {Array.from({ length: s.channels }, (_, c) => (
                 <Channel key={c} c={c} on={st.sel.has(c)} name={st.names[c] ?? ''} level={st.levels?.[c]} disabled={busy}
@@ -149,6 +171,7 @@ export function App() {
                   onName={(v) => patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; const sel = new Set(x.sel); sel.add(c); return { ...x, names, sel, touched: true }; })} />
               ))}
             </div>
+            )}
             <div className="xl-bar">
               <Segmented label="Bit depth" items={['24-bit', '32-bit']} index={bits === 24 ? 0 : 1} disabled={busy} onChange={(i) => setBits(i ? 32 : 24)} />
               {isApp && <Segmented label="Save to" items={['Desktop', 'SD card', 'Choose…']} index={DESTS.indexOf(dest)} disabled={busy} onChange={(i) => setDest(DESTS[i])} />}

@@ -6,16 +6,44 @@ const SR = 48000, CH = 32, BA = CH * 4, DATA_OFF = 32768;
 const FRAMES = [SR * 10, SR * 10, SR * 4];
 const NAMES = ['Kick', 'Snare', 'Hat', 'Tom 1', 'Tom 2', 'OH L', 'OH R', 'Bass', 'Gtr 1', 'Gtr 2', 'Keys L', 'Keys R', 'Vox 1', 'Vox 2', 'Vox 3', 'Room'];
 
-// Deterministic sample for channel c at absolute frame t (signed 32-bit, 24-bit content).
+// Deterministic sample for channel c at absolute frame t (signed 32-bit, 24-bit content):
+// a quiet little 120 bpm groove (kick, snare, hats, bass, keys, a lead), so the demo is
+// pleasant to play through the console. Peaks stay around -12 dBFS.
+const BEAT = SR / 2;
+const CHORDS = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]]; // Am F C G
+const hz = (m) => 440 * 2 ** ((m - 69) / 12);
+const noise = (n) => { let x = (n * 2654435761) >>> 0; x ^= x >>> 13; x = Math.imul(x, 0x5bd1e995) >>> 0; x ^= x >>> 15; return (x / 4294967296) * 2 - 1; };
+function voice(c, t) {
+  const sec = t / SR, inBeat = t % BEAT, beat = Math.floor(t / BEAT), bar = Math.floor(beat / 4), chord = CHORDS[bar % 4];
+  const env = (rate) => Math.exp(-(inBeat / SR) * rate);
+  switch (c) {
+    case 0: { // kick: a pitch-dropping sine on every beat
+      const tt = inBeat / SR, f = 50 + 70 * Math.exp(-tt * 30);
+      return Math.sin(2 * Math.PI * (50 * tt + (70 / 30) * (1 - Math.exp(-tt * 30)))) * Math.exp(-tt * 7) * 0.5 * (f > 0 ? 1 : 0);
+    }
+    case 1: return beat % 2 === 1 ? noise(t) * env(18) * 0.25 + Math.sin(2 * Math.PI * 190 * sec) * env(30) * 0.15 : 0; // snare
+    case 2: { const e = (t % (BEAT / 2)) / SR; return noise(t + 7) * Math.exp(-e * 60) * 0.08; } // hats
+    case 3: case 4: return 0; // toms rest
+    case 5: case 6: return noise(t + c) * 0.01; // overheads: air
+    case 7: return Math.sin(2 * Math.PI * hz(chord[0] - 24) * sec) * 0.3 * (0.6 + 0.4 * env(3)); // bass
+    case 8: case 9: case 10: case 11: { // keys: a soft triad, one voice per channel pair
+      const m = chord[c % 3] + (c >= 10 ? 12 : 0);
+      return (Math.sin(2 * Math.PI * hz(m) * sec) + 0.3 * Math.sin(4 * Math.PI * hz(m) * sec)) * 0.06;
+    }
+    case 12: { // lead: a slow melody with vibrato
+      const step = Math.floor(sec * 2) % 8, m = chord[step % 3] + 12 + (step > 4 ? 2 : 0);
+      return Math.sin(2 * Math.PI * hz(m) * sec + 0.004 * Math.sin(2 * Math.PI * 5 * sec) * hz(m)) * 0.12 * Math.min(1, ((t % (SR / 2)) / SR) * 20);
+    }
+    case 13: case 14: return voice(12, t) * 0.5 * (c === 13 ? 1 : 0.7); // doubles
+    case 15: return noise(t + 99) * 0.004; // room
+    default: return 0;
+  }
+}
 function sample(c, t) {
-  if (c >= 16 && c < 24) return 0;          // unused inputs: digital silence
-  if (c >= 24 && c < 28) c -= 24;           // stereo returns mirror a few channels
+  if (c >= 16 && c < 24) return 0; // unused inputs: digital silence
   if (c >= 28) return 0;
-  const f = 55 * Math.pow(2, (c * 5) / 12);
-  const beat = (t % (SR / 2)) / SR;          // 120 bpm pulse
-  const env = c < 5 ? Math.exp(-beat * (c === 2 ? 40 : 12)) : 0.6 + 0.4 * Math.sin(2 * Math.PI * 0.25 * t / SR + c);
-  const v = Math.sin(2 * Math.PI * f * t / SR) * env * (0.15 + 0.5 * ((c * 7) % 10) / 10);
-  return (Math.round(v * 8388607) << 8) | 0;
+  const v = c >= 24 ? voice(c - 24, t) * 0.5 : voice(c, t); // returns mirror a few channels, lower
+  return (Math.round(Math.max(-1, Math.min(1, v)) * 8388607) << 8) | 0;
 }
 
 function header(frames) {

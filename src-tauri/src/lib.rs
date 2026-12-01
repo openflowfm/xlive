@@ -51,6 +51,14 @@ async fn levels(path: String, state: State<'_, AppState>) -> Result<Vec<Option<f
     Ok(l)
 }
 
+/// Raw interleaved frames for the preview player, as binary (no JSON on the way).
+#[tauri::command]
+async fn read_block(path: String, start: u64, frames: u64, state: State<'_, AppState>) -> Result<tauri::ipc::Response, String> {
+    let s = state.sessions.lock().unwrap().get(&path).cloned().ok_or("unknown session")?;
+    let b = tauri::async_runtime::spawn_blocking(move || engine::read_block(&s, start, frames)).await.map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(b))
+}
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Done { out_dir: String, elapsed: f64 }
@@ -98,7 +106,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![scan, levels, export, cancel_export])
+        .invoke_handler(tauri::generate_handler![scan, levels, read_block, export, cancel_export])
         .run(tauri::generate_context!())
         .expect("error while running xlive[flow]");
 }
