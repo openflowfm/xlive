@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Checkbox, Group, Modal, Region, Segmented, Sheet, Stack, StatusDot, Surface, Text, ThemeSettings } from '@satoramoto/zen';
+import { Button, Checkbox, Group, Modal, Region, Segmented, Sheet, Stack, StatusDot, Surface, Text, resolveSkin, useSkin, useSystemMode } from '@satoramoto/zen';
 import { backend, isApp, type Dest, type Item, type Location, type Progress } from './backend';
 import { hms, outputBytes } from './engine/core.js';
+import { ThemeChooser } from './Themes';
 
 const REPO = 'https://github.com/openflowfm/xlive';
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${(b / 1e6).toFixed(0)} MB`);
@@ -26,6 +27,11 @@ export function App() {
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
   const [sheet, setSheet] = useState<'settings' | 'how' | null>(null);
   const busy = status.kind === 'running';
+  // In a browser the page stands in for the desktop the app's frosted window floats over:
+  // the worn pack's own stand-in desktop, so glass packs have something to frost.
+  const skin = useSkin(), system = useSystemMode();
+  const mode = skin?.mode === 'system' ? system : skin?.mode;
+  const desk = !isApp && skin && mode ? resolveSkin(skin.skin).pack.desktop?.[mode] : undefined;
 
   const patch = useCallback((key: string, f: (s: ItemState) => ItemState) =>
     setState((all) => ({ ...all, [key]: f(all[key] ?? { sel: new Set(), names: [] }) })), []);
@@ -90,8 +96,8 @@ export function App() {
   const cancel = () => { backend.cancel(); if (!isApp) setStatus({ kind: 'note', message: 'Cancelled. Partial files were removed.' }); };
 
   return (
-    <div className="xl-page" data-app={isApp || undefined}>
-      <header className="xl-head">
+    <div className="xl-page" data-app={isApp || undefined} style={desk ? { background: desk } : undefined}>
+      <header className="xl-head" data-tauri-drag-region>
         <a className="xl-brand" href="./" aria-label="xlive[flow] home">
           <img src="assets/icon.svg" alt="" width={24} height={24} />
           <Text role="heading" weight="strong">xlive<span className="xl-flow">[flow]</span></Text>
@@ -165,8 +171,8 @@ export function App() {
       )}
 
       {sheet === 'settings' && (
-        <Sheet title="Settings" side="right" modal onClose={() => setSheet(null)}>
-          <ThemeSettings />
+        <Sheet title="Theme" side="right" modal onClose={() => setSheet(null)}>
+          <ThemeChooser />
         </Sheet>
       )}
       {sheet === 'how' && <How onClose={() => setSheet(null)} />}

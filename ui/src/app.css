@@ -16,7 +16,7 @@ body { overflow: hidden; background: var(--surface-0); }
 .xl-page[data-app] { padding: 0; gap: 0; }
 
 .xl-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: calc(var(--control-h) + var(--space-5)); }
-.xl-page[data-app] .xl-head { padding: 0 var(--space-3); border-bottom: var(--border-width) solid var(--border); }
+.xl-page[data-app] .xl-head { padding: 0 var(--space-3) 0 88px; border-bottom: var(--border-width) solid var(--border); }
 .xl-brand { display: flex; align-items: center; gap: var(--space-2); color: inherit; text-decoration: none; }
 .xl-brand img { display: block; border-radius: var(--radius-control); }
 .xl-flow { color: var(--text-3); font-weight: var(--weight-body); }
@@ -107,3 +107,18 @@ body { overflow: hidden; background: var(--surface-0); }
 .xl-sess[aria-current] { background: var(--surface-2); border-left-color: var(--accent); }
 .xl-sess:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: var(--focus-ring-offset); }
 .xl-sess:disabled { cursor: default; opacity: .5; }
+
+/* The desktop app's window is frosted glass (Tauri's macOS vibrancy): let it show through. */
+html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: transparent; }
+.xl-page[data-app] .xl-window { background: transparent; }
+
+/* Theme chooser: each offered pack on a small piece of the app. */
+.xl-themes { display: grid; grid-template-columns: 1fr; gap: var(--space-3); }
+.xl-theme { all: unset; cursor: pointer; display: flex; flex-direction: column; gap: var(--space-2); }
+.xl-theme-frame { display: block; padding: var(--space-3); border-radius: var(--radius-card); box-shadow: 0 0 0 var(--border-width) var(--border); overflow: hidden; }
+.xl-theme[aria-checked="true"] .xl-theme-frame { box-shadow: 0 0 0 2px var(--accent); }
+.xl-theme:focus-visible .xl-theme-frame { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.xl-theme-sample { padding: var(--space-2); border-radius: var(--radius-card); }
+.xl-theme-ch { display: grid; grid-template-columns: auto 5ch 1fr; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); border-radius: var(--radius-control); }
+.xl-theme-ch .xl-meter-rail i { background: var(--success); }
+.xl-theme-frame > .lib-scope { min-height: 0; height: auto; background: transparent; }
