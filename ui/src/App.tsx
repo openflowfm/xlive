@@ -4,7 +4,7 @@ import { backend, isApp, type Dest, type Item, type Location, type Progress } fr
 import { hms, outputBytes } from './engine/core.js';
 import { ThemeChooser } from './Themes';
 import { ConsoleView, Transport } from './Console';
-import { Console as Engine } from './audio/console';
+import { Console as Engine, loadMix, saveMix } from './audio/console';
 
 const REPO = 'https://github.com/openflowfm/xlive';
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${(b / 1e6).toFixed(0)} MB`);
@@ -89,6 +89,13 @@ export function App() {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const e = new Engine(cur.session as any, backend.reader(cur), live.length ? live : lv.map((_, i) => i), state[cur.key]?.names ?? []);
     e.player.onError = (err) => setStatus({ kind: 'error', message: `Playback stopped: ${err.message}` });
+    // Bring back this recording's last mix (kept in local storage, never on the card), names too.
+    const saved = loadMix(cur.session.id);
+    if (saved) {
+      e.restore(saved);
+      const names = e.strips.map((x) => x.name);
+      if (names.some(Boolean)) patch(cur.key, (x) => ({ ...x, names: names.map((n, i) => n || x.names[i] || '') }));
+    }
     setEngine(e);
     return () => e.close();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -163,12 +170,14 @@ export function App() {
             </Text>
             {s.warnings.map((w) => <Text key={w} role="caption" tone="warning">{w}</Text>)}
             <Transport engine={engine} markers={s.markers} duration={s.duration} />
-            {view === 1 && engine ? <ConsoleView engine={engine} live={live.length ? live : Array.from({ length: s.channels }, (_, c) => c)} /> : (
+            {view === 1 && engine ? <ConsoleView engine={engine} live={live.length ? live : Array.from({ length: s.channels }, (_, c) => c)}
+                onChange={() => saveSoon(engine, s.id)}
+                onName={(c, v) => patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; return { ...x, names }; })} /> : (
             <div className="xl-grid">
               {Array.from({ length: s.channels }, (_, c) => (
                 <Channel key={c} c={c} on={st.sel.has(c)} name={st.names[c] ?? ''} level={st.levels?.[c]} disabled={busy}
                   onToggle={(on) => patch(cur.key, (x) => { const sel = new Set(x.sel); if (on) sel.add(c); else sel.delete(c); return { ...x, sel, touched: true }; })}
-                  onName={(v) => patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; const sel = new Set(x.sel); sel.add(c); return { ...x, names, sel, touched: true }; })} />
+                  onName={(v) => { if (engine) { engine.set(c, { name: v }); saveSoon(engine, s.id); } patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; const sel = new Set(x.sel); sel.add(c); return { ...x, names, sel, touched: true }; }); }} />
               ))}
             </div>
             )}
@@ -201,6 +210,13 @@ export function App() {
       {sheet === 'how' && <How onClose={() => setSheet(null)} />}
     </div>
   );
+}
+
+/** Saves the mix a moment after the last change, so dragging a fader doesn't write on every step. */
+let saveTimer: number | undefined;
+function saveSoon(engine: Engine, sessionId: string) {
+  window.clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => saveMix(sessionId, engine.snapshot()), 400);
 }
 
 const KIND: Record<Location['kind'], string> = { card: 'SD card', folder: 'Folder', session: 'Recording folder', demo: 'Demo' };

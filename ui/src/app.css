@@ -163,3 +163,7 @@ html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: tr
 .xl-vu i[data-on][data-zone="red"] { background: var(--danger); }
 /* The console wants the height: the landing line steps aside while it is open. */
 .xl-page[data-view="console"] .xl-intro { display: none; }
+.xl-scribble { cursor: text; }
+.xl-scribble input { all: unset; box-sizing: border-box; width: 100%; text-align: center; font: inherit; font-family: var(--font-sans); font-size: var(--size-label, 11px); font-weight: var(--weight-strong); color: var(--surface-0); }
+.xl-scribble input::placeholder { color: color-mix(in oklab, var(--surface-0) 55%, transparent); font-weight: var(--weight-body); }
+.xl-mixstate { white-space: nowrap; }

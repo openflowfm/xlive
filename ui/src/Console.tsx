@@ -96,9 +96,8 @@ function K({ label, value, min, max, step, text, center, onChange, hue }: {
 
 const db = (v: number) => (v <= -36 ? 'Kill' : signed(v));
 
-/** One input module, top to bottom as on a Tascam Model 16: trim, EQ, echo sends, pan, mute/solo, the fader with its meter beside it, label. */
+/** One input module, top to bottom as on a Tascam Model 16: trim, EQ and the one-knob comp, echo sends, pan, mute/solo, the fader with its meter beside it, label. */
 function Strip({ c, x, level, set }: { c: number; x: StripState; level: number; set(p: Partial<StripState>): void }) {
-  const filter = x.filter === 0 ? 'Off' : x.filter > 0 ? `HP${Math.round(20 * 1000 ** (x.filter / 100))}` : `LP${Math.round(20000 * (40 / 20000) ** (-x.filter / 100))}`;
   return (
     <div className="xl-strip" data-muted={x.mute || undefined}>
       <div className="xl-sec">
@@ -108,7 +107,7 @@ function Strip({ c, x, level, set }: { c: number; x: StripState; level: number; 
         <K label="High" value={x.high} min={-36} max={12} step={0.5} center hue={1} text={db(x.high)} onChange={(v) => set({ high: v })} />
         <K label="Mid" value={x.mid} min={-36} max={12} step={0.5} center hue={1} text={db(x.mid)} onChange={(v) => set({ mid: v })} />
         <K label="Low" value={x.low} min={-36} max={12} step={0.5} center hue={1} text={db(x.low)} onChange={(v) => set({ low: v })} />
-        <K label="Filter" value={x.filter} min={-100} max={100} step={2} center text={filter} onChange={(v) => set({ filter: v })} />
+        <K label="Comp" value={x.comp} min={0} max={100} step={2} hue={2} text={x.comp ? `${x.comp}` : 'Off'} onChange={(v) => set({ comp: v })} />
       </div>
       <div className="xl-sec" aria-label="Echo sends">
         <K label="Rev" value={x.reverb} min={0} max={100} step={2} hue={3} text={`${x.reverb}`} onChange={(v) => set({ reverb: v })} />
@@ -125,7 +124,11 @@ function Strip({ c, x, level, set }: { c: number; x: StripState; level: number; 
         <Fader name={`${x.name || `Channel ${c + 1}`} level`} value={faderDb(x.fader)} level={x.fader} meter={level} kind="part" fillHeight onlevel={(v) => set({ fader: v })} />
         <VU value={level} label={`Channel ${c + 1} level`} />
       </div>
-      <div className="xl-scribble" title={x.name || `Channel ${c + 1}`}><Text role="caption" tabular>{c + 1}</Text><Text role="label" truncate>{x.name || '—'}</Text></div>
+      <label className="xl-scribble" title="Name this track">
+        <Text role="caption" tabular>{c + 1}</Text>
+        <input value={x.name} placeholder={`Ch ${c + 1}`} spellCheck={false} aria-label={`Name for channel ${c + 1}`}
+          onChange={(e) => set({ name: e.target.value })} />
+      </label>
     </div>
   );
 }
@@ -163,11 +166,11 @@ function Master({ m, level, set }: { m: MasterState; level: number; set(p: Parti
 }
 
 /** The console: an input module for every channel with signal, the reverb and delay returns, and the master. */
-export function ConsoleView({ engine, live }: { engine: Engine; live: number[] }) {
+export function ConsoleView({ engine, live, onChange, onName }: { engine: Engine; live: number[]; onChange(): void; onName(c: number, name: string): void }) {
   const [, bump] = useState(0);
   const meters = useMeters(engine);
-  const set = (c: number) => (p: Partial<StripState>) => { engine.set(c, p); bump((n) => n + 1); };
-  const setM = (p: Partial<MasterState>) => { engine.setMaster(p); bump((n) => n + 1); };
+  const set = (c: number) => (p: Partial<StripState>) => { engine.set(c, p); if ('name' in p) onName(c, p.name ?? ''); bump((n) => n + 1); onChange(); };
+  const setM = (p: Partial<MasterState>) => { engine.setMaster(p); bump((n) => n + 1); onChange(); };
   const m = engine.masterState;
   return (
     <div className="xl-console">

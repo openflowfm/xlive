@@ -7,6 +7,7 @@ import { Player, type PlayerSession, type ReadBlock } from '../engine/player';
 export interface StripState {
   name: string;
   trim: number; // dB, -24…+24
+  comp: number; // one-knob compressor, 0 (off)…100
   high: number; mid: number; low: number; // dB, -36 (kill)…+12
   filter: number; // -100 (low-pass)…0 (off)…+100 (high-pass)
   pan: number; // -100…+100
@@ -21,14 +22,26 @@ export interface MasterState {
   delayReturn: number; delayMute: boolean; delayTime: number; delayFeedback: number; delayTone: number;
 }
 
-export const STRIP: StripState = { name: '', trim: 0, high: 0, mid: 0, low: 0, filter: 0, pan: 0, reverb: 0, delay: 0, fader: 100, mute: false, solo: false };
+export const STRIP: StripState = { name: '', trim: 0, comp: 0, high: 0, mid: 0, low: 0, filter: 0, pan: 0, reverb: 0, delay: 0, fader: 100, mute: false, solo: false };
 export const MASTER: MasterState = { fader: 100, reverbReturn: 100, reverbMute: false, reverbDecay: 2.2, reverbTone: 55, delayReturn: 100, delayMute: false, delayTime: 375, delayFeedback: 30, delayTone: 45 };
+
+export interface MixSnapshot { version: 1; strips: StripState[]; master: MasterState }
+
+/** Mixes are kept in this browser's (or the app's) storage, one per recording, never on the card. */
+const mixKey = (sessionId: string) => `xlive.mix.${sessionId}`;
+export function loadMix(sessionId: string): MixSnapshot | null {
+  try { const v = localStorage.getItem(mixKey(sessionId)); return v ? (JSON.parse(v) as MixSnapshot) : null; } catch { return null; }
+}
+export function saveMix(sessionId: string, m: MixSnapshot) {
+  try { localStorage.setItem(mixKey(sessionId), JSON.stringify(m)); return true; } catch { return false; }
+}
+export function forgetMix(sessionId: string) { try { localStorage.removeItem(mixKey(sessionId)); } catch { /* nothing kept */ } }
 
 /** Fader position to gain: 100 is unity, 127 about +6 dB, 0 silence (mix[flow]'s cubic taper). */
 export const faderGain = (v: number) => (Math.max(0, v) / 100) ** 3;
 export const faderDb = (v: number) => (v <= 0 ? '-∞' : (20 * Math.log10(faderGain(v))).toFixed(1));
 
-interface Chain { strip: MixerChannel; pan: StereoPannerNode; mute: GainNode; rev: GainNode; dly: GainNode }
+interface Chain { trim: GainNode; comp: DynamicsCompressorNode; makeup: GainNode; strip: MixerChannel; pan: StereoPannerNode; mute: GainNode; rev: GainNode; dly: GainNode }
 
 export class Console {
   readonly ctx: BaseAudioContext;
@@ -67,13 +80,17 @@ export class Console {
     const start = Math.round(100 * Math.pow(1 / Math.sqrt(Math.max(1, live.length)), 1 / 3) * 1.2);
     for (const c of live) this.strips[c].fader = Math.min(100, start);
     this.chains = this.strips.map(() => {
+      // The Model 16's order: the one-knob compressor sits after the trim, before the EQ.
+      const trim = ctx.createGain(), comp = ctx.createDynamicsCompressor(), makeup = ctx.createGain();
+      comp.knee.value = 6; comp.attack.value = 0.005; comp.release.value = 0.15;
       const strip = new MixerChannel(ctx as AudioContext);
+      trim.connect(comp); comp.connect(makeup); makeup.connect(strip.input);
       const pan = ctx.createStereoPanner(), mute = ctx.createGain(), rev = ctx.createGain(), dly = ctx.createGain();
       strip.output.connect(mute); mute.connect(pan); pan.connect(this.master);
       mute.connect(rev); rev.connect(this.reverb.input); mute.connect(dly); dly.connect(this.delay.input);
-      return { strip, pan, mute, rev, dly };
+      return { trim, comp, makeup, strip, pan, mute, rev, dly };
     });
-    this.player = new Player(this.ctx, s, read, this.chains.map((c) => c.strip.input), live);
+    this.player = new Player(this.ctx, s, read, this.chains.map((c) => c.trim), live);
     this.strips.forEach((_, c) => this.applyStrip(c));
     this.applyMaster();
   }
@@ -85,6 +102,18 @@ export class Console {
     else this.applyStrip(c);
   }
 
+  /** Everything a mix is: every strip (names included) and the master. */
+  snapshot(): MixSnapshot { return { version: 1, strips: this.strips.map((x) => ({ ...x })), master: { ...this.masterState } }; }
+
+  /** Put a saved mix back; fields a saved mix doesn't have keep their defaults. */
+  restore(m: MixSnapshot) {
+    // The DJ filter is off the strip now; a mix saved with it set comes back without it.
+    m.strips?.forEach((x, c) => { if (this.strips[c]) Object.assign(this.strips[c], { ...STRIP, ...x, filter: 0 }); });
+    Object.assign(this.masterState, { ...MASTER, ...(m.master ?? {}) });
+    this.strips.forEach((_, c) => this.applyStrip(c));
+    this.applyMaster();
+  }
+
   setMaster(patch: Partial<MasterState>) { Object.assign(this.masterState, patch); this.applyMaster(); }
 
   reset(c: number) { this.set(c, { ...STRIP, name: this.strips[c].name, fader: this.strips[c].fader }); }
@@ -92,7 +121,14 @@ export class Console {
   private applyStrip(c: number) {
     const x = this.strips[c], ch = this.chains[c], now = this.ctx.currentTime;
     const soloing = this.strips.some((s) => s.solo);
-    ch.strip.apply(x.trim, [x.high, x.mid, x.low], x.filter, faderGain(x.fader));
+    // One knob: more squeeze (lower threshold, higher ratio) and the makeup gain to match.
+    // The trim comes first, so it drives the compressor, as on the console.
+    const k = x.comp / 100;
+    smooth(ch.trim.gain, dbGain(x.trim), now);
+    smooth(ch.comp.threshold, -k * 36, now);
+    smooth(ch.comp.ratio, 1 + k * 7, now);
+    smooth(ch.makeup.gain, dbGain(k * 14), now);
+    ch.strip.apply(0, [x.high, x.mid, x.low], x.filter, faderGain(x.fader));
     smooth(ch.pan.pan, x.pan / 100, now);
     smooth(ch.mute.gain, (soloing ? x.solo : !x.mute) ? 1 : 0, now);
     smooth(ch.rev.gain, (x.reverb / 100) ** 2, now);
