@@ -50,7 +50,7 @@ body { overflow: hidden; background: var(--surface-0); }
   gap: var(--space-1);
   align-content: start;
 }
-.xl-ch { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2); border-radius: var(--radius-control); opacity: .55; }
+.xl-ch { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2); border-radius: var(--radius-control); opacity: .7; }
 .xl-ch[data-on] { opacity: 1; }
 .xl-ch-top { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .xl-ch-n { min-width: 2ch; }
