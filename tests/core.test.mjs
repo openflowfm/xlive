@@ -2,8 +2,8 @@
 // against the interleaved source, including across the file splits.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadSession, exportStems, parseWavHeader, previewLevels, wavHeader } from '../ui/core.js';
-import { demoFiles } from '../ui/demo.js';
+import { loadSession, exportStems, parseWavHeader, previewLevels, wavHeader } from '../ui/src/engine/core.js';
+import { demoFiles } from '../ui/src/engine/demo.js';
 
 async function run(bits, chans) {
   const files = demoFiles();

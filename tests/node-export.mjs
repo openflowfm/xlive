@@ -1,6 +1,6 @@
 // Usage: node tests/node-export.mjs <sessionDir> <outDir> <bits> <ch,ch,...>
 import fs from 'node:fs'; import path from 'node:path';
-import { loadSession, previewLevels, exportStems, sessionLabel, hms } from '../ui/core.js';
+import { loadSession, previewLevels, exportStems, sessionLabel, hms } from '../ui/src/engine/core.js';
 const [dir, out, bits = '24', chs = '1'] = process.argv.slice(2);
 const files = new Map();
 for (const name of fs.readdirSync(dir)) {

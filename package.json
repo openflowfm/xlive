@@ -4,14 +4,27 @@
   "description": "xlive[flow]: Behringer WING X-Live recordings to DAW stems",
   "type": "module",
   "scripts": {
-    "dev": "python3 -m http.server 8791 --bind 127.0.0.1 --directory ui",
+    "dev": "vite",
     "test": "node --test tests/core.test.mjs",
     "tauri": "tauri",
     "app": "tauri dev",
-    "app:build": "tauri build"
+    "app:build": "tauri build",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -p ."
   },
   "license": "MIT",
   "devDependencies": {
-    "@tauri-apps/cli": "^2.13.0"
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  },
+  "dependencies": {
+    "@satoramoto/zen": "github:satoramoto/zen#53795c3e9d7ba4d8af5635cb946fe8548bc04c1a",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   }
 }

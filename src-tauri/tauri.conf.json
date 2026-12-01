@@ -4,7 +4,10 @@
   "version": "0.1.0",
   "identifier": "fm.openflow.xlive",
   "build": {
-    "frontendDist": "../ui"
+    "frontendDist": "../dist",
+    "devUrl": "http://127.0.0.1:8791",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
   },
   "app": {
     "withGlobalTauri": true,
