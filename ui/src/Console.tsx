@@ -202,7 +202,7 @@ function Slot({ engine, ins, index, onReturn, hue, failed, onSet, onRemove }: {
         {label || '·'}
       </button>
       {open && (
-        <Popover anchor={anchor} label={ins ? ins.name : 'Add an insert'} role="dialog" className="xl-slot-panel" onDismiss={() => setOpen(null)}>
+        <Popover anchor={anchor} label={ins ? ins.name : 'Add an insert'} role="dialog" className="xl-panel xl-slot-panel" onDismiss={() => setOpen(null)}>
           {open === 'pick' || !ins ? <Picker native={engine.native} onPick={pick} /> : (
             <div className="xl-slot-menu">
               <Text role="label" weight="strong">{ins.name}</Text>

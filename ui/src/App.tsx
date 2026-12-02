@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Button, Checkbox, Group, Modal, Popover, Segmented, Select, Sheet, Stack, StatusDot, Surface, Text, resolveSkin, useSkin, useSystemMode } from '@satoramoto/zen';
+import { Button, Checkbox, Group, Icon, Modal, Popover, Segmented, Sheet, Stack, StatusDot, Surface, Text, resolveSkin, useSkin, useSystemMode } from '@satoramoto/zen';
 import { backend, isApp, type Dest, type Item, type Location, type Progress } from './backend';
 import { hms, outputBytes } from './engine/core.js';
 import { ThemeChooser } from './Themes';
@@ -157,7 +157,7 @@ export function App() {
     <div className="xl-page" data-app={isApp || undefined} data-view={view === 1 ? 'console' : undefined} style={desk ? { background: desk } : undefined}>
       {/* A control bar after Ableton's: small clusters in sunken wells, readouts in a mono face,
           thin rules between groups, so it holds a lot and still reads calm. */}
-      <header className="xl-head" data-tauri-drag-region>
+      <header className="xl-head xl-compact" data-tauri-drag-region>
         <a className="xl-brand" href="./" aria-label="xlive[flow] home">
           <img src="assets/icon.svg" alt="" width={16} height={16} />
           <span className="xl-brand-word">xlive<span className="xl-flow">[flow]</span></span>
@@ -212,7 +212,7 @@ export function App() {
       )}
 
       <Surface layer="base" border className="xl-window">
-        <nav className="xl-side" aria-label="Sessions">
+        <nav className="xl-side xl-compact" aria-label="Sessions">
           <div className="xl-side-open"><Button label="Open Location" size="cell" variant="secondary" disabled={!backend.canOpen || busy} onPress={open} tip="Open an SD card, a folder of recordings, or one recording's folder" /></div>
           <Sidebar items={items} cur={cur} busy={busy} onSelect={select} />
           {!isApp && <Button label="Try a demo session" variant="quiet" disabled={busy} onPress={() => backend.demo()} />}
@@ -238,7 +238,7 @@ export function App() {
 
       {/* The footer is the transport and nothing else. */}
       {cur && s && (
-        <footer className="xl-foot">
+        <footer className="xl-foot xl-compact">
           <Transport engine={engine} markers={s.markers} duration={s.duration} />
         </footer>
       )}
@@ -267,7 +267,7 @@ function ExportMenu({ status, busy, children }: { status: Status; busy: boolean;
       <Button label={label} symbol="caret" variant={busy ? 'secondary' : 'primary'} popup="menu" expanded={open} waiting={busy}
         onPress={() => setOpen((o) => !o)} tip="Export stems: channels, bit depth, where they go" />
       {open && (
-        <Popover anchor={anchor} label="Export" role="dialog" className="xl-export-panel" onDismiss={() => setOpen(false)}>
+        <Popover anchor={anchor} label="Export" role="dialog" className="xl-panel xl-export-panel" onDismiss={() => setOpen(false)}>
           {children}
         </Popover>
       )}
@@ -403,13 +403,13 @@ function Channels({ st, channels, show, onShow, busy, gridRef, onSeek, onToggle,
   const unlink = (a: number) => onLinks(links.filter((l) => l[0] !== a));
   return (
     <>
-      <div className="xl-chbar">
+      <div className="xl-chbar xl-compact">
         <Segmented label="Show" items={[`All ${units.length}`, `With signal ${live.length}`, `Silent ${units.length - live.length}`]} index={show} onChange={onShow} />
         <span className="xl-chbar-fill" />
         {hints.length > 0 && (
           <>
-            <Text role="caption" tone="secondary" truncate>
-              {hints.length} likely stereo pair{hints.length > 1 ? 's' : ''}: {hints.map((h) => `${h.left + 1}–${h.left + 2}`).join(', ')}
+            <Text role="caption" tone="secondary" truncate title={hints.map((h) => `${h.left + 1}–${h.left + 2}: ${h.why}`).join('\n')}>
+              <span className="xl-hint-dot" aria-hidden /> {hints.length} likely stereo pair{hints.length > 1 ? 's' : ''}: {hints.map((h) => `${h.left + 1}–${h.left + 2}`).join(', ')}
             </Text>
             <Button label={hints.length > 1 ? 'Link all' : 'Link'} variant="secondary" disabled={busy}
               onPress={() => onLinks([...links, ...hints.map((h): Link => [h.left, h.left + 1])])}
@@ -419,10 +419,10 @@ function Channels({ st, channels, show, onShow, busy, gridRef, onSeek, onToggle,
       </div>
       <div className="xl-grid" ref={gridRef}>
         {shown.map((u) => {
-          const hint = u.length === 1 ? hintAt.get(u[0]) : undefined;
+          const h = u.length === 1 ? hintAt.get(u[0]) ?? hintAt.get(u[0] - 1) : undefined;
+          const hint = h && { with: h.left === u[0] ? h.left + 1 : h.left, why: h.why };
           return (
-            <Tile key={u[0]} chans={u} st={st} disabled={busy} onSeek={onSeek} onToggle={(on) => onToggle(u, on)} onName={onName}
-              hint={hint && { label: `Link ${hint.left + 1}–${hint.left + 2}`, why: hint.why, press: () => link(hint.left, hint.left + 1) }}
+            <Tile key={u[0]} chans={u} st={st} disabled={busy} onSeek={onSeek} onToggle={(on) => onToggle(u, on)} onName={onName} hint={hint}
               partners={u.length === 1 ? free.filter((c) => c !== u[0]) : undefined} onLink={(b) => link(u[0], b)}
               onUnlink={u.length === 2 ? () => unlink(u[0]) : undefined} />
           );
@@ -435,9 +435,11 @@ function Channels({ st, channels, show, onShow, busy, gridRef, onSeek, onToggle,
 
 const levelLabel = (level: number | null | undefined) => level === undefined ? '…' : level === null ? 'silent' : level < -120 ? '< -120' : `${level.toFixed(0)} dB`;
 
-/** One channel, or a linked stereo pair (both waveforms stacked, selected together). */
+/** One channel, or a linked stereo pair (both waveforms stacked, selected together). Linking is out
+ *  of sight until wanted: a link button that shows on hover or focus, and the same menu on right-click.
+ *  A likely partner is marked with a quiet dot whose tooltip says why. */
 function Tile({ chans, st, disabled, hint, partners, onSeek, onToggle, onName, onLink, onUnlink }: {
-  chans: number[]; st: ItemState; disabled: boolean; hint?: { label: string; why: string; press(): void };
+  chans: number[]; st: ItemState; disabled: boolean; hint?: { with: number; why: string };
   /** Channels this one could be linked with by hand (the unlinked ones). */
   partners?: number[]; onLink?(c: number): void;
   onSeek?(f: number): void; onToggle(on: boolean): void; onName(c: number, v: string): void; onUnlink?(): void;
@@ -445,24 +447,53 @@ function Tile({ chans, st, disabled, hint, partners, onSeek, onToggle, onName, o
   const on = chans.every((c) => st.sel.has(c));
   const pair = chans.length === 2;
   const nums = pair ? `${chans[0] + 1}${chans[1] === chans[0] + 1 ? '–' : ' + '}${chans[1] + 1}` : `${chans[0] + 1}`;
+  const [menu, setMenu] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const canMenu = !disabled && (pair ? !!onUnlink : !!(partners?.length && onLink));
+  const chName = (c: number) => `${c + 1}${st.names[c]?.trim() ? ` ${st.names[c].trim()}` : ''}`;
+  const others = hint && partners?.includes(hint.with) ? [hint.with, ...partners.filter((c) => c !== hint.with)] : partners ?? [];
   return (
-    <Surface layer={on ? 'raised' : 'ground'} border={on} className="xl-ch" data-on={on || undefined} data-pair={pair || undefined}>
-      <div className="xl-ch-top">
+    <Surface layer={on ? 'raised' : 'ground'} border={on} className="xl-ch" data-on={on || undefined} data-pair={pair || undefined} data-hint={hint ? true : undefined}
+      onContextMenu={(e) => {
+        // A name being edited with text selected keeps the system's copy and paste menu.
+        const t = e.target as HTMLInputElement;
+        if (!canMenu || (t.tagName === 'INPUT' && t.selectionStart !== t.selectionEnd)) return;
+        e.preventDefault(); setMenu(true);
+      }}>
+      <div className="xl-ch-top xl-compact">
         <Checkbox checked={on} disabled={disabled} onChange={onToggle} aria-label={`Export channel ${nums}`} size="small" />
         <Text role="label" tone={on ? 'accent' : 'muted'} tabular className="xl-ch-n">{nums}</Text>
         {chans.map((c) => (
           <input key={c} className="xl-ch-name" value={st.names[c] ?? ''} placeholder={pair ? (c === chans[0] ? 'L' : 'R') : `Ch ${c + 1}`} spellCheck={false} disabled={disabled}
             aria-label={`Name for channel ${c + 1}`} onChange={(e) => onName(c, e.target.value)} />
         ))}
-        {pair && <Text role="caption" tone="secondary">Stereo</Text>}
-        {hint && <Button label={hint.label} variant="quiet" disabled={disabled} onPress={hint.press} tip={`Likely a stereo pair (${hint.why})`} />}
-        {onUnlink && <Button label="Unlink" variant="quiet" disabled={disabled} onPress={onUnlink} />}
-        {partners && partners.length > 0 && onLink && (
-          <Select className="xl-ch-link" width={84} label={`Link channel ${chans[0] + 1} with another as a stereo pair`} disabled={disabled} index={0}
-            items={['Link…', ...partners.map((c) => `${c + 1}${st.names[c]?.trim() ? ` ${st.names[c].trim()}` : ''}`)]}
-            onChange={(i) => { if (i > 0) onLink(partners[i - 1]); }} />
-        )}
+        {pair && <span className="xl-tag" title="Linked as a stereo pair">L R</span>}
+        {hint && <span className="xl-hint-dot" role="img" aria-label={`Likely stereo with ${hint.with + 1}`} title={`Likely stereo with ${hint.with + 1} (${hint.why})`} />}
         {!pair && <Text role="caption" tone="faint" tabular title="Peak, sampled across the recording" data-hot={(st.levels?.[chans[0]] ?? -999) > -0.5 || undefined}>{levelLabel(st.levels?.[chans[0]])}</Text>}
+        {canMenu && (
+          <button ref={anchor} type="button" className="xl-ch-act" aria-haspopup="menu" aria-expanded={menu}
+            aria-label={pair ? `Stereo pair ${nums}: unlink` : `Link channel ${nums} with another`} title={pair ? 'Unlink…' : 'Link with…'} onClick={() => setMenu((m) => !m)}>
+            <Icon size="caption"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1" /><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1" /></Icon>
+          </button>
+        )}
+        {menu && canMenu && (
+          <Popover anchor={anchor} label={pair ? `Stereo pair ${nums}` : `Link ${nums} with`} role="dialog" className="xl-panel xl-menu" onDismiss={() => setMenu(false)}>
+            {pair ? (
+              <button type="button" className="xl-menu-row" autoFocus onClick={() => { setMenu(false); onUnlink?.(); }}>Unlink {nums}</button>
+            ) : (
+              <>
+                <Text role="caption" tone="muted" className="xl-menu-head">Link {chName(chans[0])} with…</Text>
+                <div className="xl-menu-list">
+                  {others.map((c, i) => (
+                    <button key={c} type="button" className="xl-menu-row" autoFocus={i === 0} onClick={() => { setMenu(false); onLink?.(c); }}>
+                      <span>{chName(c)}</span>{hint?.with === c && <span className="xl-menu-note">likely pair</span>}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </Popover>
+        )}
       </div>
       <div className="xl-ch-waves">
         {chans.map((c) => {
@@ -490,7 +521,7 @@ function Wave({ wave, silent, hot, onSeek, label, tag }: { wave?: Float32Array; 
   }
   return (
     <div className="xl-wave" data-silent={silent || undefined} data-hot={hot || undefined} role="img" aria-label={label}
-      onPointerDown={onSeek ? (e) => { const r = e.currentTarget.getBoundingClientRect(); onSeek(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))); } : undefined}>
+      onPointerDown={onSeek ? (e) => { if (e.button !== 0) return; const r = e.currentTarget.getBoundingClientRect(); onSeek(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))); } : undefined}>
       {d ? (
         <svg viewBox={`0 0 ${n} 2`} preserveAspectRatio="none" aria-hidden="true"><path d={d} /></svg>
       ) : <span className="xl-wave-wait" />}

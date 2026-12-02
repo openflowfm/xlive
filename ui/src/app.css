@@ -1,65 +1,199 @@
 /* xlive[flow]'s own layout. Colours, type, radii and spacing come only from zen's contract
    variables, so every theme pack re-skins the whole page. */
+
+/* ── The size hierarchy ────────────────────────────────────────────────────────────────────────
+   Every size in this file comes from these tokens, and they come from zen's contract (the pack's
+   type roles, --control-h and the --space-* scale), so a pack that changes its scale changes ours.
+   They sit on .lib-scope, where the pack writes its variables, and re-resolve in every nested scope.
+
+   Type, five steps:
+     title    the session name, the time readout          --size-body, strong
+     label    control text in dialogs, channel names      --size-label
+     body     running text                                --size-body
+     caption  secondary facts, counts; compact controls   --size-caption
+     micro    console legends, readout chips, wave tags   3/4 of --size-caption (zen has no step yet)
+   Controls, two sizes:
+     regular  primary actions and dialogs                 --control-h
+     compact  every bar, tile, sidebar and transport row  11/15 of --control-h (22px at 30)
+   A row opts into the compact size with .xl-compact: zen's Button, Segmented and Select all size
+   from --control-h, so they follow, and they take the caption step and one inline padding.
+   docs/zen-contribution.md lists what of this belongs in zen itself. */
+.lib-scope {
+  --xl-type-title: var(--size-body);
+  --xl-type-label: var(--size-label);
+  --xl-type-body: var(--size-body);
+  --xl-type-caption: var(--size-caption);
+  --xl-type-micro: calc(var(--size-caption) * 3 / 4);
+  --xl-track-micro: .06em;
+  --xl-control-h: var(--control-h);
+  --xl-control-h-compact: calc(var(--control-h) * 11 / 15);
+  --xl-control-pad-compact: var(--space-2);
+  /* A bar is one compact control plus a little air above and below. */
+  --xl-bar-h: calc(var(--xl-control-h-compact) + var(--space-3));
+}
+.xl-compact { --control-h: var(--xl-control-h-compact); }
+.xl-compact :is(.yh-button, .lib-button, .lib-segmented__segment, .lib-select__trigger, [role="combobox"]):not(:is(.xl-panel, .lib-popover) *) {
+  font-size: var(--xl-type-caption);
+}
+.xl-compact :is(.yh-button, .lib-button, .lib-segmented__segment):not([data-size="icon"]):not(:is(.xl-panel, .lib-popover) *) { padding-inline: var(--xl-control-pad-compact); }
+.xl-compact .lib-segmented__caption { display: none; }
+/* zen's Segmented has no inline padding of its own; a regular one takes the next step up. */
+.lib-segmented__segment { padding-inline: var(--space-3); }
+/* Anything that opens from a compact row (a dialog, a menu) is back at the regular size. */
+.xl-compact .lib-popover, .xl-panel { --control-h: var(--xl-control-h); }
+.xl-micro { font-size: var(--xl-type-micro); letter-spacing: var(--xl-track-micro); text-transform: uppercase; line-height: 1; }
+
 html, body, #root { height: 100%; margin: 0; }
 body { overflow: hidden; background: var(--surface-0); }
+/* The desktop app's window is frosted glass (Tauri's macOS vibrancy): let it show through. */
+html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: transparent; }
 
 .xl-page {
-  height: 100vh;
-  height: 100dvh;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
+  height: 100vh; height: 100dvh; box-sizing: border-box;
+  display: flex; flex-direction: column; gap: var(--space-3);
   padding: 0 var(--space-5) var(--space-3);
-  box-sizing: border-box;
   color: var(--text-1);
 }
 .xl-page[data-app] { padding: 0; gap: 0; }
 
-.xl-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: calc(var(--control-h) + var(--space-5)); }
-.xl-page[data-app] .xl-head { padding: 0 var(--space-3) 0 88px; border-bottom: var(--border-width) solid var(--border); }
-.xl-brand { display: flex; align-items: center; gap: var(--space-2); color: inherit; text-decoration: none; }
+/* ── The control bar, after Ableton's: one row, clusters in sunken wells, numbers in the readout
+   face, hairline rules between groups. Brand, session, view, Export, help, theme. */
+.xl-head { flex: none; display: flex; align-items: center; gap: var(--space-2); height: var(--xl-bar-h); }
+.xl-page[data-app] .xl-head { padding: 0 var(--space-2) 0 80px; border-bottom: var(--border-width) solid var(--border); }
+.xl-brand { flex: none; display: flex; align-items: center; gap: var(--space-1); color: inherit; text-decoration: none; }
 .xl-brand img { display: block; border-radius: var(--radius-control); }
+.xl-brand-word { font-size: var(--xl-type-title); font-weight: var(--weight-strong); white-space: nowrap; }
 .xl-flow { color: var(--text-3); font-weight: var(--weight-body); }
+.xl-rule { flex: none; display: block; width: var(--border-width); align-self: stretch; margin: var(--space-2) 0; background: var(--border-strong, var(--border)); }
+.xl-head-fill { flex: 1; align-self: stretch; min-width: var(--space-2); }
+.xl-cluster {
+  display: flex; align-items: center; gap: var(--space-1); min-width: 0; height: var(--xl-control-h-compact);
+  padding: 0 var(--space-1) 0 var(--space-2); box-sizing: border-box;
+  border-radius: var(--radius-control); background: color-mix(in oklab, var(--surface-0) 70%, transparent);
+  box-shadow: inset 0 0 0 var(--border-width) var(--border);
+}
+.xl-head-session { flex: 0 1 auto; flex-direction: row; line-height: 1; }
+.xl-head-title {
+  flex: 0 1 auto; min-width: 40px; max-width: 280px; margin-right: var(--space-2);
+  font-size: var(--xl-type-title); font-weight: var(--weight-strong); color: var(--text-1);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.xl-lcd {
+  flex: none; height: calc(var(--xl-control-h-compact) - 2 * var(--space-1)); display: inline-flex; align-items: center;
+  padding: 0 var(--space-1); border-radius: var(--radius-input);
+  font-family: var(--font-readout, var(--font-mono, ui-monospace, monospace)); font-size: var(--xl-type-micro); font-variant-numeric: tabular-nums;
+  color: var(--text-2); background: color-mix(in oklab, var(--surface-2) 55%, transparent); white-space: nowrap;
+}
+@media (max-width: 1180px) { .xl-lcd-wide { display: none; } }
+@media (max-width: 980px) { .xl-head-session .xl-lcd { display: none; } .xl-brand-word { display: none; } }
 
 .xl-intro { flex: none; text-align: center; display: flex; flex-direction: column; gap: var(--space-2); align-items: center; }
 .xl-intro h1 { margin: 0; }
+/* The console wants the height: the landing line steps aside while it is open. */
+.xl-page[data-view="console"] .xl-intro { display: none; }
 
+/* ── The window: sessions on the left, the session on the right. */
 .xl-window {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  max-width: 1320px;
-  margin: 0 auto;
-  display: grid;
-  grid-template-columns: minmax(200px, 250px) minmax(0, 1fr);
-  overflow: hidden;
-  border-radius: var(--radius-card);
+  flex: 1; min-height: 0; width: 100%; max-width: 1320px; margin: 0 auto;
+  display: grid; grid-template-columns: minmax(200px, 250px) minmax(0, 1fr);
+  overflow: hidden; border-radius: var(--radius-card);
 }
-.xl-page[data-app] .xl-window { max-width: none; border-radius: 0; border: 0; }
-.xl-side { min-height: 0; border-right: var(--border-width) solid var(--border); display: flex; flex-direction: column; }
-.xl-list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--space-1); }
-.xl-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.xl-page[data-app] .xl-window { max-width: none; border-radius: 0; border: 0; background: transparent; }
+.xl-side { min-height: 0; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2); border-right: var(--border-width) solid var(--border); }
+.xl-side > .lib-button, .xl-side > .yh-button { flex: none; }
+.xl-side-open { flex: none; display: flex; }
+.xl-side-open > * { flex: 1; }
+.xl-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) var(--space-3); }
+.xl-side > .lib-region__body, .xl-main > .lib-region__body { flex: 1; min-height: 0; }
 .xl-facts { display: block; }
 
-.xl-grid {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: var(--space-1);
-  align-content: start;
+/* The sidebar: one group per location, a row per session. */
+.xl-list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--space-1); }
+.xl-loc { display: flex; flex-direction: column; gap: var(--space-1); }
+.xl-loc + .xl-loc { margin-top: var(--space-3); padding-top: var(--space-3); border-top: var(--border-width) solid var(--border); }
+.xl-loc-head { display: flex; align-items: center; gap: var(--space-2); min-height: var(--xl-control-h-compact); }
+.xl-loc-name { flex: 1; min-width: 0; }
+.xl-sess {
+  all: unset; box-sizing: border-box; cursor: pointer;
+  display: flex; flex-direction: column; gap: 1px;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border-radius: var(--radius-control); border-left: 2px solid transparent;
 }
-.xl-ch { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2); border-radius: var(--radius-control); opacity: .7; }
+.xl-sess:hover { background: var(--surface-1); }
+.xl-sess[aria-current] { background: var(--surface-2); border-left-color: var(--accent); }
+.xl-sess:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: var(--focus-ring-offset); }
+.xl-sess:disabled { cursor: default; opacity: .5; }
+
+.xl-empty { display: grid; place-items: center; text-align: center; padding: var(--space-6); max-width: 520px; margin: auto; }
+
+/* ── Channels: a filter and the stereo-pair hint above big tiles, each a waveform of the whole
+   recording, growing to fill the pane. A linked pair is one tile. */
+.xl-chbar { flex: none; display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--xl-control-h-compact); }
+.xl-chbar-fill { flex: 1; }
+.xl-grid {
+  flex: 1; min-height: 0; overflow: auto; display: grid; gap: var(--space-2);
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); grid-auto-rows: minmax(112px, 1fr); align-content: stretch;
+}
+.xl-ch { min-height: 0; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius-control); opacity: .7; }
 .xl-ch[data-on] { opacity: 1; }
-.xl-ch-top { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.xl-ch-top { display: flex; align-items: center; gap: var(--space-2); min-width: 0; height: var(--xl-control-h-compact); }
+.xl-ch-top [data-hot] { color: var(--danger); }
 .xl-ch-n { min-width: 2ch; }
 .xl-ch-name {
   flex: 1; min-width: 0; border: 0; background: none; color: var(--text-1);
-  font: inherit; font-family: var(--font-sans); padding: 1px 2px; border-radius: var(--radius-input);
+  font: inherit; font-family: var(--font-sans); font-size: var(--xl-type-label);
+  padding: 1px var(--space-1); border-radius: var(--radius-input);
 }
 .xl-ch-name::placeholder { color: var(--text-4); }
 .xl-ch-name:focus { outline: none; background: var(--input-fill); box-shadow: 0 0 0 var(--border-width) var(--focus-ring); }
+.xl-ch-top .xl-ch-name + .xl-ch-name { border-left: var(--border-width) solid var(--border); padding-left: var(--space-2); }
+.xl-tag {
+  flex: none; padding: 2px var(--space-1); border-radius: var(--radius-input);
+  font-size: var(--xl-type-micro); letter-spacing: var(--xl-track-micro); line-height: 1; color: var(--text-2);
+  box-shadow: inset 0 0 0 var(--border-width) var(--border);
+}
+/* A likely stereo partner: a quiet dot (its tooltip says why), and a hairline of accent on the tile. */
+.xl-hint-dot { flex: none; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
+.xl-ch[data-hint] { box-shadow: inset 0 2px 0 -1px color-mix(in oklab, var(--accent) 70%, transparent); }
+/* Linking is out of sight until wanted: the link button shows on hover or keyboard focus. */
+.xl-ch-act {
+  all: unset; flex: none; box-sizing: border-box; display: grid; place-items: center; cursor: pointer;
+  width: var(--xl-control-h-compact); height: var(--xl-control-h-compact); border-radius: var(--radius-input);
+  color: var(--text-3); opacity: 0; transition: opacity .12s;
+}
+.xl-ch:hover .xl-ch-act, .xl-ch:focus-within .xl-ch-act, .xl-ch-act:focus-visible, .xl-ch-act[aria-expanded="true"] { opacity: 1; }
+.xl-ch-act:hover { color: var(--text-1); background: var(--surface-2); }
+.xl-ch-act:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+@media (hover: none) { .xl-ch-act { opacity: 1; } }
+
+/* A small menu: a caption head and rows at the label step (the tile's link menu). */
+.xl-menu { min-width: 200px; max-width: 280px; padding: var(--space-1); display: flex; flex-direction: column; gap: var(--space-1); }
+.xl-menu-head { display: block; padding: var(--space-1) var(--space-2) 0; }
+.xl-menu-list { max-height: min(360px, calc(var(--lib-popover-room, 420px) - 48px)); overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
+.xl-menu-row, .xl-pick-row {
+  all: unset; box-sizing: border-box; display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); width: 100%;
+  min-height: var(--xl-control-h-compact); padding: 0 var(--space-2); border-radius: var(--radius-input); cursor: pointer;
+  color: var(--text-1); font-family: var(--font-sans); font-size: var(--xl-type-label);
+}
+.xl-menu-row:hover, .xl-menu-row:focus-visible, .xl-pick-row:hover, .xl-pick-row:focus-visible { background: var(--surface-3, var(--surface-2)); outline: none; }
+.xl-menu-note, .xl-pick-kind { color: var(--text-4); font-size: var(--xl-type-micro); letter-spacing: var(--xl-track-micro); text-transform: uppercase; }
+
+/* Waveforms: one peak per column of the whole recording; click to seek. */
+.xl-ch-waves { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
+.xl-wave {
+  position: relative; flex: 1; min-height: 64px; border-radius: var(--radius-input);
+  background: color-mix(in oklab, var(--surface-2) 60%, transparent); overflow: hidden; cursor: pointer;
+}
+.xl-ch[data-pair] .xl-wave { min-height: 30px; }
+.xl-wave svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.xl-wave path { fill: var(--text-3); }
+.xl-ch[data-on] .xl-wave path { fill: color-mix(in oklab, var(--success) 80%, var(--text-1)); }
+.xl-wave[data-silent] { opacity: .5; }
+.xl-wave-wait { position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--border); }
+.xl-wave-ph { position: absolute; top: 0; bottom: 0; left: calc(var(--xl-ph, 0) * 100%); width: 1px; background: var(--accent); pointer-events: none; }
+.xl-wave-tag { position: absolute; left: var(--space-1); top: 2px; font-size: var(--xl-type-micro); letter-spacing: var(--xl-track-micro); color: var(--text-3); pointer-events: none; }
+
+/* Meters and progress rails (the theme previews and the export panel). */
 .xl-meter { display: flex; align-items: center; gap: var(--space-2); }
 .xl-meter-rail, .xl-progress-rail { flex: 1; height: 4px; border-radius: var(--radius-pill); background: var(--surface-2); overflow: hidden; }
 .xl-meter-rail i, .xl-progress-rail i { display: block; height: 100%; background: var(--text-3); transition: width .3s; }
@@ -69,50 +203,26 @@ body { overflow: hidden; background: var(--surface-0); }
 .xl-progress { flex: 1; min-width: 0; }
 .xl-progress-rail { height: 6px; }
 .xl-progress-rail i { background: var(--accent); }
+@media (prefers-reduced-motion: reduce) { .xl-meter-rail i, .xl-progress-rail i, .xl-ch-act { transition: none; } }
 
+/* The export menu: a panel of regular-size controls under the bar's Export button. */
+.xl-export { display: inline-flex; }
+.xl-export-panel { width: 340px; display: flex; flex-direction: column; align-items: stretch; gap: var(--space-3); padding: var(--space-3); }
+.xl-status { flex: 1; min-width: 0; min-height: var(--xl-control-h); display: flex; align-items: center; }
 .xl-bar { flex: none; display: flex; align-items: center; gap: var(--space-3); padding-top: var(--space-2); border-top: var(--border-width) solid var(--border); flex-wrap: wrap; }
-.xl-status { flex: 1; min-width: 200px; display: flex; align-items: center; }
 
-.xl-empty { display: grid; place-items: center; text-align: center; padding: var(--space-6); max-width: 520px; margin: auto; }
-.xl-foot { flex: none; display: flex; justify-content: space-between; gap: var(--space-4); }
+/* ── The footer: the transport alone, one compact row. */
+.xl-foot { flex: none; display: block; }
+.xl-page[data-app] .xl-foot { padding: 0 var(--space-3); border-top: var(--border-width) solid var(--border); }
 .xl-foot a { color: var(--text-2); }
+.xl-transport { display: flex; align-items: center; gap: var(--space-2); height: var(--xl-bar-h); }
+.xl-time { min-width: 7ch; font-size: var(--xl-type-title); font-weight: var(--weight-strong); }
+.xl-scrub { position: relative; flex: 1; display: flex; align-items: center; height: var(--xl-control-h-compact); }
+.xl-scrub input { width: 100%; accent-color: var(--accent); margin: 0; }
+.xl-marker { all: unset; position: absolute; top: 0; width: 3px; height: 100%; margin-left: -1px; background: var(--warning); border-radius: 1px; cursor: pointer; opacity: .8; }
+.xl-marker:hover { opacity: 1; }
 
-@media (max-width: 820px) {
-  body { overflow: auto; }
-  .xl-page { height: auto; min-height: 100%; padding: 0 var(--space-3) var(--space-3); }
-  .xl-window { grid-template-columns: 1fr; min-height: 640px; }
-  .xl-side { border-right: 0; border-bottom: var(--border-width) solid var(--border); max-height: 260px; }
-  .xl-foot { flex-direction: column; }
-}
-@media (prefers-reduced-motion: reduce) { .xl-meter-rail i, .xl-progress-rail i { transition: none; } }
-/* The regions' bodies take the window's height, so the grid scrolls and the bar stays put. */
-.xl-side > .lib-region__body, .xl-main > .lib-region__body { flex: 1; min-height: 0; }
-
-/* Both regions' heads are one height, so the sidebar's and the session's headers line up. */
-.xl-window > .lib-region > .lib-region__head { min-height: calc(var(--control-h) + 2 * var(--space-3)); box-sizing: border-box; align-items: center; }
-
-/* The sidebar: one group per location, a row per session. */
-.xl-loc { display: flex; flex-direction: column; gap: var(--space-1); }
-.xl-loc + .xl-loc { margin-top: var(--space-3); padding-top: var(--space-3); border-top: var(--border-width) solid var(--border); }
-.xl-loc-head { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-h); }
-.xl-loc-name { flex: 1; min-width: 0; }
-.xl-sess {
-  all: unset; box-sizing: border-box; cursor: pointer;
-  display: flex; flex-direction: column; gap: 1px;
-  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
-  border-radius: var(--radius-control);
-  border-left: 2px solid transparent;
-}
-.xl-sess:hover { background: var(--surface-1); }
-.xl-sess[aria-current] { background: var(--surface-2); border-left-color: var(--accent); }
-.xl-sess:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: var(--focus-ring-offset); }
-.xl-sess:disabled { cursor: default; opacity: .5; }
-
-/* The desktop app's window is frosted glass (Tauri's macOS vibrancy): let it show through. */
-html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: transparent; }
-.xl-page[data-app] .xl-window { background: transparent; }
-
-/* Theme chooser: each offered pack on a small piece of the app. */
+/* ── Theme chooser: each offered pack on a small piece of the app. */
 .xl-themes { display: grid; grid-template-columns: 1fr; gap: var(--space-3); }
 .xl-theme { all: unset; cursor: pointer; display: flex; flex-direction: column; gap: var(--space-2); }
 .xl-theme-frame { display: block; padding: var(--space-3); border-radius: var(--radius-card); box-shadow: 0 0 0 var(--border-width) var(--border); overflow: hidden; }
@@ -123,35 +233,39 @@ html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: tr
 .xl-theme-ch .xl-meter-rail i { background: var(--success); }
 .xl-theme-frame > .lib-scope { min-height: 0; height: auto; background: transparent; }
 
-/* Transport */
-.xl-transport { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) 0; }
-.xl-time { min-width: 7ch; }
-.xl-scrub { position: relative; flex: 1; display: flex; align-items: center; height: var(--control-h); }
-.xl-scrub input { width: 100%; accent-color: var(--accent); margin: 0; }
-.xl-marker { all: unset; position: absolute; top: 0; width: 3px; height: 100%; margin-left: -1px; background: var(--warning); border-radius: 1px; cursor: pointer; opacity: .8; }
-.xl-marker:hover { opacity: 1; }
-
-/* Console: laid out like a Tascam Model 16. Input modules in a row, each read top to bottom
-   (trim, EQ, echo sends, pan, mute/solo, a long fader with its meter beside it, the scribble strip);
-   then the reverb and delay returns and the master. */
+/* ── Console: laid out like a Tascam Model 16. Input modules in a row, each read top to bottom
+   (inserts, trim, EQ, sends, pan, mute/solo, a fader with its meter, the scribble strip); then the
+   returns and the master. Its controls are compact, and its printed legends use the micro step. */
 .xl-console { flex: 1; min-height: 0; display: flex; gap: var(--space-2); }
 .xl-strips { flex: 1; min-width: 0; display: flex; gap: 2px; overflow: auto; padding-bottom: var(--space-1); }
 .xl-bus { flex: none; display: flex; gap: 2px; padding-left: var(--space-2); border-left: var(--border-width) solid var(--border-strong); overflow-y: auto; }
 .xl-strip {
-  flex: none; width: 66px; display: flex; flex-direction: column; align-items: stretch; gap: 2px;
+  --control-h: var(--xl-control-h-compact);
+  flex: none; width: 60px; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 2px;
   padding: var(--space-1) 3px;
 }
+.xl-strip-return, .xl-strip-master { width: 64px; }
 .xl-strip[data-muted] .xl-strip-fader, .xl-strip[data-muted] .xl-vu { opacity: .45; }
-.xl-strip-return, .xl-strip-master { width: 72px; }
-.xl-sec { display: flex; flex-direction: column; align-items: center; padding: 2px 0; border-top: var(--border-width) solid var(--border); }
+.xl-strip :is(.yh-button, .lib-button) { font-size: var(--xl-type-caption); }
+.xl-sec { display: flex; flex-direction: column; align-items: center; gap: 0; padding: 1px 0; border-top: var(--border-width) solid var(--border); }
 .xl-sec-grow { flex: none; }
-.xl-strip .yh-knob { --yh-knob-ring: 26px; padding: 0; gap: 0; grid-template-rows: auto auto; }
+.xl-strip .yh-knob { --yh-knob-ring: 40px; padding: 1px 0; gap: 1px; grid-template-rows: auto auto; }
+.xl-strip .yh-knob__label { font-size: var(--xl-type-micro); line-height: 1; letter-spacing: var(--xl-track-micro); text-transform: uppercase; color: var(--text-3); }
+.xl-strip .yh-knob__value, .xl-strip .yh-knob__code { display: none; }
+.xl-strip .yh-fader__value { font-size: var(--xl-type-micro); letter-spacing: var(--xl-track-micro); }
 .xl-strip-ms { display: flex; gap: 2px; justify-content: center; padding: 2px 0; border-top: var(--border-width) solid var(--border); }
-.xl-strip-fader { flex: 1; min-height: 110px; display: flex; justify-content: center; gap: 3px; align-items: stretch; }
-.xl-scribble {
-  display: flex; flex-direction: column; align-items: center; gap: 0; padding: 2px; min-width: 0;
-}
+.xl-strip-return .xl-strip-ms .lib-button, .xl-strip-return .xl-strip-ms .yh-button { min-width: var(--xl-control-h-compact); }
+.xl-strip-fader { flex: 1 1 0; min-height: 90px; display: flex; justify-content: center; gap: 3px; align-items: stretch; }
+.xl-strip-return .xl-sec-grow { min-height: 162px; justify-content: flex-start; }
+.xl-scribble { display: flex; flex-direction: column; align-items: center; gap: 0; padding: 1px 2px; min-width: 0; cursor: text; }
 .xl-scribble > * { max-width: 100%; }
+.xl-scribble .lib-text { font-size: var(--xl-type-micro); }
+.xl-scribble input {
+  all: unset; box-sizing: border-box; width: 100%; text-align: center;
+  font-family: var(--font-sans); font-size: var(--xl-type-micro); font-weight: var(--weight-strong);
+  text-transform: uppercase; letter-spacing: var(--xl-track-micro); color: var(--text-1);
+}
+.xl-scribble input::placeholder { color: var(--text-4); font-weight: var(--weight-body); }
 .xl-vu { flex: none; width: 7px; display: flex; flex-direction: column; gap: 1px; padding: 1px; }
 .xl-vu i { flex: 1; min-height: 2px; border-radius: 1px; background: color-mix(in oklab, var(--success) 18%, var(--surface-2)); transition: background .06s; }
 .xl-vu i[data-zone="amber"] { background: color-mix(in oklab, var(--warning) 18%, var(--surface-2)); }
@@ -159,126 +273,15 @@ html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: tr
 .xl-vu i[data-on] { background: var(--success); }
 .xl-vu i[data-on][data-zone="amber"] { background: var(--warning); }
 .xl-vu i[data-on][data-zone="red"] { background: var(--danger); }
-/* The console wants the height: the landing line steps aside while it is open. */
-.xl-page[data-view="console"] .xl-intro { display: none; }
-.xl-scribble { cursor: text; }
-.xl-scribble input { all: unset; box-sizing: border-box; width: 100%; text-align: center; font: inherit; font-family: var(--font-sans); font-size: var(--size-label, 11px); font-weight: var(--weight-strong); color: var(--text-1); }
-.xl-scribble input::placeholder { color: var(--text-4); font-weight: var(--weight-body); }
 .xl-mixstate { white-space: nowrap; }
-
-/* Console labels as a console prints them: small spaced capitals hugging the knob, no readouts
-   (the value is in the knob's tooltip while you turn it). */
-.xl-strip .yh-knob { --yh-knob-ring: 24px; grid-template-rows: auto auto; gap: 1px; padding: 1px 0; }
-.xl-strip .yh-knob__label { font-size: 8px; line-height: 1; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); }
-.xl-strip .yh-knob__value, .xl-strip .yh-knob__code { display: none; }
-.xl-sec { padding: 1px 0; gap: 0; }
-.xl-strip .yh-fader__value { font-size: 9px; letter-spacing: .02em; }
-.xl-strip .lib-button { min-height: 18px; height: 18px; font-size: 9px; }
-.xl-scribble { padding: 1px 2px; }
-.xl-scribble input { font-size: 9px; text-transform: uppercase; letter-spacing: .04em; }
-.xl-strip { width: 56px; }
-.xl-strip-return, .xl-strip-master { width: 60px; }
-
-/* One header row: brand, Open Location, the session, the transport, the view, settings. */
-.xl-head { gap: var(--space-3); justify-content: flex-start; min-height: calc(var(--control-h) + var(--space-4)); }
-.xl-page[data-app] .xl-head { padding-left: 84px; }
-.xl-head-session { display: flex; flex-direction: column; min-width: 0; max-width: 260px; flex: 0 1 auto; line-height: 1.15; }
-.xl-head-fill { flex: 1; align-self: stretch; }
-.xl-head .xl-transport { flex: 1; min-width: 220px; padding: 0; }
-.xl-head .xl-time { min-width: 6.5ch; font-size: var(--size-heading, 16px); }
-/* The side and main panes have no heads of their own any more. */
-.xl-side { padding: var(--space-2); gap: var(--space-2); }
-.xl-main { padding: var(--space-2) var(--space-3); gap: var(--space-2); }
-@media (max-width: 1100px) { .xl-head-session { max-width: 160px; } }
-@media (max-width: 820px) { .xl-head { flex-wrap: wrap; } .xl-head .xl-transport { flex-basis: 100%; order: 10; } }
-
-/* Bigger knobs, shorter faders: the knobs take the height the faders give back. */
-.xl-strip .yh-knob { --yh-knob-ring: 40px; }
-.xl-strip .yh-knob__label { font-size: 8.5px; }
-.xl-strip { width: 60px; }
-.xl-strip-return, .xl-strip-master { width: 64px; }
-.xl-strips .xl-strip { justify-content: flex-start; }
-.xl-strip-fader { flex: 1 1 0; min-height: 90px; }
-
-/* Tighter still: the header is brand, session, view, Export, help, theme on one short row; the
-   footer is the transport alone; Open Location heads the sidebar; export lives in its own menu. */
-.xl-head { gap: var(--space-2); min-height: calc(var(--control-h) + var(--space-2)); }
-.xl-page[data-app] .xl-head { padding: 0 var(--space-2) 0 80px; }
-.xl-brand { gap: var(--space-1); flex: none; }
-.xl-head-session { max-width: 420px; margin-left: var(--space-2); }
-.xl-head-fill { flex: 1; min-width: var(--space-2); }
-
-.xl-side > .lib-button { flex: none; }
-
-.xl-foot { flex: none; display: block; }
-.xl-foot .xl-transport { padding: var(--space-1) 0; }
-.xl-foot .xl-time { min-width: 6.5ch; font-size: var(--size-heading, 16px); }
-.xl-page[data-app] .xl-foot { padding: 0 var(--space-3); border-top: var(--border-width) solid var(--border); }
-
-.xl-export { display: inline-flex; }
-.xl-export-panel { width: 340px; display: flex; flex-direction: column; align-items: stretch; gap: var(--space-3); padding: var(--space-3); }
-.xl-export-panel .xl-status { min-width: 0; min-height: var(--control-h); }
-
-/* Channels: big tiles, each a waveform of the whole recording, growing to fill the pane. */
-.xl-grid { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); grid-auto-rows: minmax(112px, 1fr); align-content: stretch; gap: var(--space-2); }
-.xl-ch { min-height: 0; padding: var(--space-2); gap: var(--space-2); }
-.xl-ch-top [data-hot] { color: var(--danger); }
-.xl-wave {
-  position: relative; flex: 1; min-height: 64px; border-radius: var(--radius-input);
-  background: color-mix(in oklab, var(--surface-2) 60%, transparent); overflow: hidden; cursor: pointer;
-}
-.xl-wave svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.xl-wave path { fill: var(--text-3); }
-.xl-ch[data-on] .xl-wave path { fill: color-mix(in oklab, var(--success) 80%, var(--text-1)); }
-.xl-wave[data-silent] { opacity: .5; }
-.xl-wave-wait { position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--border); }
-.xl-wave-ph { position: absolute; top: 0; bottom: 0; left: calc(var(--xl-ph, 0) * 100%); width: 1px; background: var(--accent); pointer-events: none; }
-@media (max-width: 820px) { .xl-grid { grid-template-columns: 1fr; } }
-.xl-side-open { flex: none; display: flex; }
-.xl-side-open > * { flex: 1; }
-
-/* Channels: a filter and the stereo-pair hints above the tiles; a linked pair is one tile. */
-.xl-chbar { flex: none; display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
-.xl-chbar-fill { flex: 1; }
-.xl-ch-waves { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
-.xl-ch[data-pair] .xl-wave { min-height: 30px; }
-.xl-ch-top .xl-ch-name + .xl-ch-name { border-left: var(--border-width) solid var(--border); padding-left: var(--space-2); }
-.xl-wave-tag { position: absolute; left: var(--space-1); top: 2px; font-size: 9px; letter-spacing: .06em; color: var(--text-3); pointer-events: none; }
-
-/* The control bar, after Ableton's: one 34px row; small type; clusters in sunken wells;
-   numbers in the readout face; hairline rules between groups. */
-.xl-head { min-height: 34px; height: 34px; gap: var(--space-2); }
-.xl-page[data-app] .xl-head { padding: 0 var(--space-2) 0 80px; }
-.xl-head .yh-button, .xl-head .lib-segmented__segment { min-height: 22px; height: 22px; font-size: 11px; padding-inline: var(--space-2); }
-.xl-head .yh-button[data-size="icon"] { width: 22px; padding: 0; }
-.xl-head .lib-segmented__caption { display: none; }
-.xl-head .lib-segmented__track { min-height: 22px; }
-.xl-brand-word { font-size: 12px; font-weight: var(--weight-strong); letter-spacing: .01em; white-space: nowrap; }
-.xl-rule { flex: none; width: var(--border-width); align-self: stretch; margin: 8px 0; background: var(--border); }
-.xl-cluster {
-  display: flex; align-items: center; gap: 3px; min-width: 0; height: 24px; padding: 0 3px 0 var(--space-2);
-  border-radius: var(--radius-control); background: color-mix(in oklab, var(--surface-0) 70%, transparent);
-  box-shadow: inset 0 0 0 var(--border-width) var(--border);
-}
-.xl-head-session { max-width: none; margin: 0; flex: 0 1 auto; flex-direction: row; line-height: 1; }
-.xl-head-title { flex: 0 1 auto; min-width: 40px; max-width: 280px; margin-right: var(--space-2); font-size: 11.5px; font-weight: var(--weight-strong); color: var(--text-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.xl-lcd {
-  flex: none; height: 18px; line-height: 18px; padding: 0 6px; border-radius: 3px;
-  font-family: var(--font-readout, var(--font-mono, ui-monospace, monospace)); font-size: 10.5px; font-variant-numeric: tabular-nums;
-  color: var(--text-2); background: color-mix(in oklab, var(--surface-2) 55%, transparent); white-space: nowrap;
-}
-@media (max-width: 1180px) { .xl-lcd-wide { display: none; } }
-@media (max-width: 980px) { .xl-head-session .xl-lcd { display: none; } .xl-brand-word { display: none; } }
-.xl-rule { display: block; background: var(--border-strong, var(--border)); }
-.xl-head .yh-button { border-radius: 4px; }
 
 /* Insert slots, Pro Tools' a–e: thin name plates at the top of every strip. A plug-in reads in the
    text colour, a built-in in the strip's hue; bypassed ones dim, ones that couldn't load warn. */
 .xl-inserts { gap: 1px; padding: 2px 0; border-top: 0; align-items: stretch; }
 .xl-slot-wrap { display: flex; min-width: 0; }
 .xl-slot {
-  all: unset; box-sizing: border-box; flex: 1; min-width: 0; height: 15px; padding: 0 3px; border-radius: 3px;
-  font-family: var(--font-sans); font-size: 8.5px; line-height: 15px; letter-spacing: .02em; text-align: center;
+  all: unset; box-sizing: border-box; flex: 1; min-width: 0; height: calc(var(--xl-type-micro) + 6px); padding: 0 3px; border-radius: 3px;
+  font-family: var(--font-sans); font-size: var(--xl-type-micro); line-height: calc(var(--xl-type-micro) + 6px); letter-spacing: .02em; text-align: center;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
   background: var(--surface-2); color: var(--text-1); box-shadow: inset 0 0 0 var(--border-width) var(--border);
 }
@@ -299,22 +302,22 @@ html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: tr
 /* The insert picker: the console's own effects, then the machine's plug-ins by maker. */
 .xl-pick { display: flex; flex-direction: column; gap: var(--space-2); }
 .xl-pick-list { max-height: min(420px, calc(var(--lib-popover-room, 480px) - 72px)); overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
-.xl-pick-head { display: block; padding: var(--space-2) var(--space-1) 2px; text-transform: uppercase; letter-spacing: .08em; font-size: 9px; }
-.xl-pick-row {
-  all: unset; box-sizing: border-box; display: flex; justify-content: space-between; gap: var(--space-2); width: 100%;
-  padding: 4px var(--space-2); border-radius: var(--radius-sm, 4px); cursor: pointer; color: var(--text-1);
-  font-family: var(--font-sans); font-size: var(--size-body, 13px);
-}
-.xl-pick-row:hover, .xl-pick-row:focus-visible { background: var(--surface-3, var(--surface-2)); }
-.xl-pick-kind { color: var(--text-4); font-size: 10px; letter-spacing: .06em; }
+.xl-pick-head { display: block; padding: var(--space-2) var(--space-1) 2px; text-transform: uppercase; letter-spacing: var(--xl-track-micro); font-size: var(--xl-type-micro); }
 .xl-pick-note { display: block; padding: var(--space-2) var(--space-1); }
 
-/* Returns are generic now: any number, each in its own hue; a thin + adds another. */
+/* Returns are generic: any number, each in its own hue; a thin + adds another. */
 .xl-add-return {
-  all: unset; flex: none; width: 16px; display: flex; align-items: center; justify-content: center; cursor: pointer;
-  border-radius: 4px; color: var(--text-3); font-size: 14px; box-shadow: inset 0 0 0 var(--border-width) var(--border);
+  all: unset; flex: none; width: calc(var(--xl-control-h-compact) * 3 / 4); display: flex; align-items: center; justify-content: center; cursor: pointer;
+  border-radius: var(--radius-input); color: var(--text-3); font-size: var(--xl-type-label); box-shadow: inset 0 0 0 var(--border-width) var(--border);
 }
 .xl-add-return:hover { color: var(--text-1); box-shadow: inset 0 0 0 var(--border-width) var(--border-strong); }
-.xl-strip-return .xl-strip-ms .lib-button { min-width: 18px; }
-/* Returns line their faders up with each other whatever their effect's controls are. */
-.xl-strip-return .xl-sec-grow { min-height: 162px; justify-content: flex-start; }
+
+@media (max-width: 1100px) { .xl-head-title { max-width: 160px; } }
+@media (max-width: 820px) {
+  body { overflow: auto; }
+  .xl-page { height: auto; min-height: 100%; padding: 0 var(--space-3) var(--space-3); }
+  .xl-head { flex-wrap: wrap; height: auto; min-height: var(--xl-bar-h); }
+  .xl-window { grid-template-columns: 1fr; min-height: 640px; }
+  .xl-side { border-right: 0; border-bottom: var(--border-width) solid var(--border); max-height: 260px; }
+  .xl-grid { grid-template-columns: 1fr; }
+}
