@@ -362,7 +362,6 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
 .xl-group-x:hover { color: var(--text-1); }
 .xl-group-name:focus-visible, .xl-group-x:focus-visible, .xl-fold:focus-visible, .xl-chnum:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 2px; }
 .xl-group-strips { flex: 1; min-height: 0; display: flex; gap: 2px; }
-.xl-group-strips > .xl-strip:not(.xl-strip-group) { background: color-mix(in oklab, var(--xl-ghue) 7%, transparent); }
 .xl-strip-group { box-shadow: inset 0 2px 0 var(--xl-ghue); }
 .xl-console[data-grouped] .xl-strips > .xl-strip, .xl-console[data-grouped] .xl-bus { margin-top: var(--xl-gbar); }
 .xl-console[data-grouped] .xl-bus { margin-top: 0; padding-top: var(--xl-gbar); }
