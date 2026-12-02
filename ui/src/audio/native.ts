@@ -2,8 +2,8 @@
 // (src-tauri/src/mixer) so Audio Units and VST3s can sit in the insert slots. This side keeps the
 // mix and sends it over whenever it changes; the engine plays it and reports position and meters.
 import {
-  MASTER, STRIP, defaultReturns, fitSends, startFader, uid,
-  type Levels, type MasterState, type MixEngine, type MixSnapshot, type PlayerLike, type ReturnState, type StripState,
+  MASTER, STRIP, defaultReturns, fitSends, newGroup, startFader, uid, withoutMembers,
+  type GroupState, type Levels, type MasterState, type MixEngine, type MixSnapshot, type PlayerLike, type ReturnState, type StripState,
 } from './mix';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -22,7 +22,11 @@ export function plugins(refresh = false): Promise<PluginInfo[]> {
   return pluginList;
 }
 
-interface Status { position: number; playing: boolean; ended: boolean; strips: number[]; returns: number[]; master: number }
+/** Every insert in a mix: channels, returns and group buses. */
+const inserts = (m: { strips: StripState[]; returns: ReturnState[]; groups?: GroupState[] }) =>
+  [...m.strips.flatMap((s) => s.inserts), ...m.returns.flatMap((r) => r.inserts), ...(m.groups ?? []).flatMap((g) => g.bus.inserts)];
+
+interface Status { position: number; playing: boolean; ended: boolean; strips: number[]; returns: number[]; groups: number[]; master: number }
 
 class NativePlayer implements PlayerLike {
   onEnded?: () => void;
@@ -49,6 +53,7 @@ export class NativeConsole implements MixEngine {
   readonly player: NativePlayer;
   strips: StripState[];
   returns: ReturnState[] = defaultReturns();
+  groups: GroupState[] = [];
   masterState: MasterState = { ...MASTER };
   failed: Record<string, string> = {};
   onUpdate?: () => void;
@@ -56,7 +61,7 @@ export class NativeConsole implements MixEngine {
   private ready: Promise<unknown>;
   private sending = false; private dirty = false;
   private timer: number;
-  private meters: Levels = { strips: [], returns: [], master: 0 };
+  private meters: Levels = { strips: [], returns: [], groups: [], master: 0 };
   private closed = false;
   /** Inserts the engine already has: their saved state (it can be large) needn't go again. */
   private sent = new Set<string>();
@@ -80,7 +85,7 @@ export class NativeConsole implements MixEngine {
       const s = await this.call<Status>('mixer_status');
       const was = this.player.isPlaying;
       this.player.update(s);
-      this.meters = { strips: s.strips, returns: s.returns, master: s.master };
+      this.meters = { strips: s.strips, returns: s.returns, groups: s.groups ?? [], master: s.master };
       if (was !== this.player.isPlaying) this.onUpdate?.();
     } catch { /* not open yet, or replaced */ }
   }
@@ -103,42 +108,57 @@ export class NativeConsole implements MixEngine {
 
   set(c: number, patch: Partial<StripState>) { Object.assign(this.strips[c], patch); this.push(); }
   setReturn(r: number, patch: Partial<ReturnState>) { Object.assign(this.returns[r], patch); this.push(); }
-  addReturn(name = '') { this.returns = [...this.returns, { name, fader: 100, mute: false, inserts: [] }]; fitSends(this.strips, this.returns.length); this.push(); }
+  addReturn(name = '') { this.returns = [...this.returns, { name, fader: 100, mute: false, inserts: [] }]; this.fit(); this.push(); }
   removeReturn(r: number) {
-    for (const s of this.strips) s.sends.splice(r, 1);
+    for (const s of [...this.strips, ...this.groups.map((g) => g.bus)]) s.sends.splice(r, 1);
     this.returns = this.returns.filter((_, i) => i !== r);
     this.push();
   }
   setMaster(patch: Partial<MasterState>) { Object.assign(this.masterState, patch); this.push(); }
+  setGroup(g: number, patch: Partial<Omit<GroupState, 'bus'>> & { bus?: Partial<StripState> }) {
+    const { bus, ...rest } = patch;
+    Object.assign(this.groups[g], rest);
+    if (bus) Object.assign(this.groups[g].bus, bus);
+    this.push();
+  }
+  group(members: number[], name?: string) {
+    this.groups = withoutMembers(this.groups, members);
+    this.groups.push(newGroup(members, this.groups, this.returns.length, name));
+    this.push();
+    return this.groups.length - 1;
+  }
+  ungroup(g: number) { this.groups = this.groups.filter((_, i) => i !== g); this.push(); }
+  private fit() { fitSends([...this.strips, ...this.groups.map((g) => g.bus)], this.returns.length); }
   reset(c: number) { this.set(c, { ...STRIP, name: this.strips[c].name, fader: this.strips[c].fader, sends: this.returns.map(() => 0), inserts: this.strips[c].inserts }); }
 
   /** The mix to send: a plug-in's state only the first time the engine sees that insert. */
   private outgoing(): MixSnapshot {
     const m = this.snapshot();
-    for (const ins of [...m.strips.flatMap((s) => s.inserts), ...m.returns.flatMap((r) => r.inserts)]) {
+    for (const ins of inserts(m)) {
       if (this.sent.has(ins.id)) delete ins.state; else this.sent.add(ins.id);
     }
     return m;
   }
 
   snapshot(): MixSnapshot {
-    return { version: 2, strips: this.strips.map((x) => structuredClone(x)), returns: this.returns.map((r) => structuredClone(r)), master: { ...this.masterState } };
+    return { version: 2, strips: this.strips.map((x) => structuredClone(x)), returns: this.returns.map((r) => structuredClone(r)), groups: this.groups.map((g) => structuredClone(g)), master: { ...this.masterState } };
   }
 
   /** The mix with every plug-in's state as it is now, so a saved mix brings the plug-ins back as set. */
   async saveable(): Promise<MixSnapshot> {
     const states = await this.call<Record<string, string>>('mixer_states').catch(() => ({} as Record<string, string>));
     const m = this.snapshot();
-    for (const ins of [...m.strips.flatMap((s) => s.inserts), ...m.returns.flatMap((r) => r.inserts)]) if (states[ins.id]) ins.state = states[ins.id];
+    for (const ins of inserts(m)) if (states[ins.id]) ins.state = states[ins.id];
     // Keep it on our side too, so a re-push doesn't lose it.
-    for (const ins of [...this.strips.flatMap((s) => s.inserts), ...this.returns.flatMap((r) => r.inserts)]) if (states[ins.id]) ins.state = states[ins.id];
+    for (const ins of inserts(this)) if (states[ins.id]) ins.state = states[ins.id];
     return m;
   }
 
   restore(m: MixSnapshot) {
     m.strips?.forEach((x, c) => { if (this.strips[c]) Object.assign(this.strips[c], { ...STRIP, ...structuredClone(x), filter: 0 }); });
     this.returns = structuredClone(m.returns?.length ? m.returns : defaultReturns());
-    fitSends(this.strips, this.returns.length);
+    this.groups = structuredClone(m.groups ?? []);
+    this.fit();
     Object.assign(this.masterState, { ...MASTER, ...(m.master ?? {}) });
     this.push();
   }

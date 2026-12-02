@@ -6,8 +6,8 @@
 import { MixerChannel, MixerEffect, dbGain, smooth } from './graph';
 import { Player, type PlayerSession, type ReadBlock } from '../engine/player';
 import {
-  MASTER, STRIP, defaultReturns, faderGain, fitSends, startFader,
-  type InsertState, type Levels, type MasterState, type MixEngine, type MixSnapshot, type ReturnState, type StripState,
+  MASTER, STRIP, defaultReturns, faderGain, fitSends, newGroup, startFader, withoutMembers,
+  type GroupState, type InsertState, type Levels, type MasterState, type MixEngine, type MixSnapshot, type ReturnState, type StripState,
 } from './mix';
 
 export * from './mix';
@@ -64,12 +64,14 @@ export class Console implements MixEngine {
   readonly player: Player;
   private chains: StripNodes[];
   private rets: ReturnNodes[] = [];
+  private gchains: StripNodes[] = [];
   private master: GainNode;
   private limiter: DynamicsCompressorNode;
   private meter: AnalyserNode;
   private samples = new Float32Array(1024);
   strips: StripState[];
   returns: ReturnState[] = [];
+  groups: GroupState[] = [];
   masterState: MasterState = { ...MASTER };
   failed: Record<string, string> = {};
   onUpdate?: () => void;
@@ -88,25 +90,65 @@ export class Console implements MixEngine {
     this.strips = Array.from({ length: s.channels }, (_, i) => ({ ...STRIP, name: names[i] ?? '', sends: [], inserts: [] }));
     // Start the sum a little down so a whole band at unity doesn't hit the limiter at once.
     for (const c of live) this.strips[c].fader = startFader(live.length);
-    this.chains = this.strips.map(() => {
-      // The Model 16's order: the one-knob compressor sits after the trim, before the EQ.
-      const trim = ctx.createGain(), comp = ctx.createDynamicsCompressor(), makeup = ctx.createGain();
-      comp.knee.value = 6; comp.attack.value = 0.005; comp.release.value = 0.15;
-      const strip = new MixerChannel(ctx);
-      trim.connect(comp); comp.connect(makeup); makeup.connect(strip.input);
-      const post = ctx.createGain(), pan = ctx.createStereoPanner(), mute = ctx.createGain();
-      // Inserts: after the strip (here post-fader: for these effects it's the same sound).
-      const pre = ctx.createGain();
-      strip.output.connect(pre);
-      const inserts = new Chain(ctx, pre, post);
-      post.connect(mute); mute.connect(pan); pan.connect(this.master);
-      return { trim, comp, makeup, strip, post, inserts, pan, mute, sends: [] };
-    });
+    this.chains = this.strips.map(() => this.nodes(false));
     this.player = new Player(this.ctx, s, read, this.chains.map((c) => c.trim), live);
     this.setReturns(defaultReturns());
     this.strips.forEach((_, c) => this.applyStrip(c));
     this.applyMaster();
   }
+
+  /** One channel strip's nodes, into the master; a group's bus is the same strip, in stereo. */
+  private nodes(stereo: boolean): StripNodes {
+    const ctx = this.ctx as AudioContext;
+    // The Model 16's order: the one-knob compressor sits after the trim, before the EQ.
+    const trim = ctx.createGain(), comp = ctx.createDynamicsCompressor(), makeup = ctx.createGain();
+    comp.knee.value = 6; comp.attack.value = 0.005; comp.release.value = 0.15;
+    const strip = new MixerChannel(ctx, stereo);
+    trim.connect(comp); comp.connect(makeup); makeup.connect(strip.input);
+    const post = ctx.createGain(), pan = ctx.createStereoPanner(), mute = ctx.createGain();
+    // Inserts: after the strip (here post-fader: for these effects it's the same sound).
+    const pre = ctx.createGain();
+    strip.output.connect(pre);
+    const inserts = new Chain(ctx, pre, post);
+    post.connect(mute); mute.connect(pan); pan.connect(this.master);
+    return { trim, comp, makeup, strip, post, inserts, pan, mute, sends: [] };
+  }
+
+  /** Make the group buses `gs`, and send each member's output to its group instead of the master. */
+  private setGroups(gs: GroupState[]) {
+    while (this.gchains.length > gs.length) { const g = this.gchains.pop()!; g.pan.disconnect(); g.sends.forEach((x) => x.disconnect()); g.strip.dispose(); g.inserts.dispose(); }
+    while (this.gchains.length < gs.length) { const g = this.nodes(true); g.sends = this.rets.map((r) => this.send(g, r.input)); this.gchains.push(g); }
+    this.groups = gs;
+    fitSends(gs.map((g) => g.bus), this.returns.length);
+    const route = new Map<number, number>();
+    gs.forEach((g, i) => g.members.forEach((c) => { if (!route.has(c)) route.set(c, i); }));
+    this.chains.forEach((ch, c) => { ch.pan.disconnect(); const g = route.get(c); ch.pan.connect(g === undefined ? this.master : this.gchains[g].trim); });
+    this.applyAll();
+  }
+
+  private send(ch: StripNodes, to: AudioNode) { const g = (this.ctx as AudioContext).createGain(); g.gain.value = 0; ch.mute.connect(g); g.connect(to); return g; }
+
+  private applyAll() {
+    this.strips.forEach((_, c) => this.applyStrip(c));
+    this.groups.forEach((_, g) => this.applyGroup(g));
+  }
+
+  setGroup(g: number, patch: Partial<Omit<GroupState, 'bus'>> & { bus?: Partial<StripState> }) {
+    const { bus, ...rest } = patch;
+    const members = 'members' in rest;
+    Object.assign(this.groups[g], rest);
+    if (bus) Object.assign(this.groups[g].bus, bus);
+    if (members) this.setGroups(this.groups);
+    else if (bus && ('mute' in bus || 'solo' in bus)) this.applyAll();
+    else this.applyGroup(g);
+  }
+  group(members: number[], name?: string) {
+    const gs = withoutMembers(this.groups, members);
+    gs.push(newGroup(members, gs, this.returns.length, name));
+    this.setGroups(gs);
+    return gs.length - 1;
+  }
+  ungroup(g: number) { this.setGroups(this.groups.filter((_, i) => i !== g)); }
 
   /** Make the return tracks `rs`, rewiring every strip's sends to them. */
   private setReturns(rs: ReturnState[]) {
@@ -120,32 +162,31 @@ export class Console implements MixEngine {
       this.rets.push({ input, post, inserts, fader, meter });
     }
     this.returns = rs;
-    fitSends(this.strips, rs.length);
-    for (const ch of this.chains) {
+    fitSends([...this.strips, ...this.groups.map((g) => g.bus)], rs.length);
+    for (const ch of [...this.chains, ...this.gchains]) {
       for (const g of ch.sends) g.disconnect();
-      ch.sends = this.rets.map((r) => { const g = ctx.createGain(); g.gain.value = 0; ch.mute.connect(g); g.connect(r.input); return g; });
+      ch.sends = this.rets.map((r) => this.send(ch, r.input));
     }
     this.rets.forEach((_, r) => this.applyReturn(r));
-    this.strips.forEach((_, c) => this.applyStrip(c));
+    this.applyAll();
   }
 
   set(c: number, patch: Partial<StripState>) {
-    const soloBefore = this.strips.some((x) => x.solo);
     Object.assign(this.strips[c], patch);
-    if ('mute' in patch || 'solo' in patch || soloBefore !== this.strips.some((x) => x.solo)) this.strips.forEach((_, i) => this.applyStrip(i));
+    if ('mute' in patch || 'solo' in patch) this.applyAll();
     else this.applyStrip(c);
   }
 
   setReturn(r: number, patch: Partial<ReturnState>) { Object.assign(this.returns[r], patch); this.applyReturn(r); }
   addReturn(name = '') { this.setReturns([...this.returns, { name, fader: 100, mute: false, inserts: [] }]); }
   removeReturn(r: number) {
-    for (const s of this.strips) s.sends.splice(r, 1);
+    for (const s of [...this.strips, ...this.groups.map((g) => g.bus)]) s.sends.splice(r, 1);
     this.setReturns(this.returns.filter((_, i) => i !== r));
   }
 
   /** Everything a mix is: every strip (names included), the returns and the master. */
   snapshot(): MixSnapshot {
-    return { version: 2, strips: this.strips.map((x) => structuredClone(x)), returns: this.returns.map((r) => structuredClone(r)), master: { ...this.masterState } };
+    return { version: 2, strips: this.strips.map((x) => structuredClone(x)), returns: this.returns.map((r) => structuredClone(r)), groups: this.groups.map((g) => structuredClone(g)), master: { ...this.masterState } };
   }
   async saveable() { return this.snapshot(); }
 
@@ -155,6 +196,7 @@ export class Console implements MixEngine {
     m.strips?.forEach((x, c) => { if (this.strips[c]) Object.assign(this.strips[c], { ...STRIP, ...structuredClone(x), filter: 0 }); });
     Object.assign(this.masterState, { ...MASTER, ...(m.master ?? {}) });
     this.setReturns(structuredClone(m.returns?.length ? m.returns : defaultReturns()));
+    this.setGroups(structuredClone(m.groups ?? []));
     this.applyMaster();
   }
 
@@ -162,9 +204,23 @@ export class Console implements MixEngine {
 
   reset(c: number) { this.set(c, { ...STRIP, name: this.strips[c].name, fader: this.strips[c].fader, sends: this.returns.map(() => 0), inserts: this.strips[c].inserts }); }
 
+  /** Anything soloed, anywhere: then only soloed channels, groups and their members sound. */
+  private soloing() { return this.strips.some((s) => s.solo) || this.groups.some((g) => g.bus.solo); }
+
   private applyStrip(c: number) {
-    const x = this.strips[c], ch = this.chains[c], now = this.ctx.currentTime;
-    const soloing = this.strips.some((s) => s.solo);
+    const x = this.strips[c];
+    const inSolo = this.groups.find((g) => g.members.includes(c))?.bus.solo ?? false;
+    this.applyNodes(this.chains[c], x, this.soloing() ? x.solo || inSolo : !x.mute);
+  }
+
+  private applyGroup(g: number) {
+    const gs = this.groups[g];
+    const memberSolo = gs.members.some((c) => this.strips[c]?.solo);
+    this.applyNodes(this.gchains[g], gs.bus, this.soloing() ? gs.bus.solo || memberSolo : !gs.bus.mute);
+  }
+
+  private applyNodes(ch: StripNodes, x: StripState, audible: boolean) {
+    const now = this.ctx.currentTime;
     // One knob: more squeeze (lower threshold, higher ratio) and the makeup gain to match.
     // The trim comes first, so it drives the compressor, as on the console.
     const k = x.comp / 100;
@@ -175,7 +231,7 @@ export class Console implements MixEngine {
     ch.strip.apply(0, [x.high, x.mid, x.low], x.filter, faderGain(x.fader));
     ch.inserts.set(x.inserts);
     smooth(ch.pan.pan, x.pan / 100, now);
-    smooth(ch.mute.gain, (soloing ? x.solo : !x.mute) ? 1 : 0, now);
+    smooth(ch.mute.gain, audible ? 1 : 0, now);
     ch.sends.forEach((g, r) => smooth(g.gain, ((x.sends[r] ?? 0) / 100) ** 2, now));
   }
 
@@ -189,7 +245,7 @@ export class Console implements MixEngine {
 
   levels(): Levels {
     const peakOf = (a: AnalyserNode) => { a.getFloatTimeDomainData(this.samples); let p = 0; for (let i = 0; i < a.fftSize; i++) p = Math.max(p, Math.abs(this.samples[i])); return Math.min(1, p); };
-    return { strips: this.chains.map((c) => c.strip.level()), returns: this.rets.map((r) => peakOf(r.meter)), master: peakOf(this.meter) };
+    return { strips: this.chains.map((c) => c.strip.level()), returns: this.rets.map((r) => peakOf(r.meter)), groups: this.gchains.map((g) => Math.max(...g.strip.stereoLevels())), master: peakOf(this.meter) };
   }
 
   /**
@@ -209,6 +265,7 @@ export class Console implements MixEngine {
     this.player.stop();
     this.chains.forEach((c) => { c.strip.dispose(); c.inserts.dispose(); });
     this.rets.forEach((r) => r.inserts.dispose());
+    this.gchains.forEach((g) => { g.strip.dispose(); g.inserts.dispose(); });
     if ('close' in this.ctx) void (this.ctx as AudioContext).close();
   }
 }

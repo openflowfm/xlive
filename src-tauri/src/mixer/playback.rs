@@ -38,7 +38,7 @@ pub struct Engine {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Status { pub position: f64, pub playing: bool, pub ended: bool, pub strips: Vec<f32>, pub returns: Vec<f32>, pub master: f32 }
+pub struct Status { pub position: f64, pub playing: bool, pub ended: bool, pub strips: Vec<f32>, pub returns: Vec<f32>, pub groups: Vec<f32>, pub master: f32 }
 
 fn decode(raw: &[u8], frames: usize, s: &Session, live: &[usize], out: &mut [f32]) {
     let ba = s.block_align as usize;
@@ -70,7 +70,7 @@ impl Engine {
         let sr = self.session.sample_rate as f64;
         let have: std::collections::HashSet<String> = self.mixer.lock().unwrap().insert_ids().into_values().flatten().collect();
         let mut fresh = HashMap::new();
-        let places = snap.strips.iter().enumerate().map(|(c, s)| (format!("s{c}"), &s.inserts)).chain(snap.returns.iter().enumerate().map(|(r, s)| (format!("r{r}"), &s.inserts)));
+        let places = snap.strips.iter().enumerate().map(|(c, s)| (format!("s{c}"), &s.inserts)).chain(snap.returns.iter().enumerate().map(|(r, s)| (format!("r{r}"), &s.inserts))).chain(snap.groups.iter().enumerate().map(|(g, s)| (format!("g{g}"), &s.bus.inserts)));
         let mut wanted = std::collections::HashSet::new();
         for (place, inserts) in places {
             for st in inserts {
@@ -123,10 +123,10 @@ impl Engine {
 
     pub fn status(&self) -> Status {
         let nret = self.snap.returns.len();
-        let (strips, returns, master) = self.mixer.lock().unwrap().meters.read(nret);
+        let (strips, returns, groups, master) = self.mixer.lock().unwrap().meters.read(nret, self.snap.groups.len());
         let ended = self.shared.ended.swap(false, Ordering::Relaxed);
         if ended { self.shared.playing.store(false, Ordering::Relaxed); }
-        Status { position: self.position(), playing: self.shared.playing.load(Ordering::Relaxed), ended, strips, returns, master }
+        Status { position: self.position(), playing: self.shared.playing.load(Ordering::Relaxed), ended, strips, returns, groups, master }
     }
 
     /// Play from `from` seconds, through the default output device.
@@ -294,7 +294,7 @@ mod tests {
         if let (Some(au), Some(&c)) = (&au, live.first()) {
             strips[c].inserts.push(InsertState { id: "au1".into(), kind: "au".into(), plugin: au.id.clone(), name: au.name.clone(), vendor: au.vendor.clone(), ..Default::default() });
         }
-        let snap = Snapshot { strips, returns: vec![ReturnState { name: "Reverb".into(), inserts: vec![b("rv", "reverb")], ..Default::default() }, ReturnState { name: "Delay".into(), inserts: vec![b("dl", "delay")], ..Default::default() }], master: MasterState::default() };
+        let snap = Snapshot { strips, returns: vec![ReturnState { name: "Reverb".into(), inserts: vec![b("rv", "reverb")], ..Default::default() }, ReturnState { name: "Delay".into(), inserts: vec![b("dl", "delay")], ..Default::default() }], master: MasterState::default(), groups: vec![] };
         let failed = e.apply(snap);
         assert!(failed.is_empty(), "{failed:?}");
         let from = (s.duration / 2.0).max(0.0);

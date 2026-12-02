@@ -36,7 +36,14 @@ export interface StripState {
 export interface ReturnState { name: string; fader: number; mute: boolean; inserts: InsertState[] }
 export interface MasterState { fader: number }
 
-export interface MixSnapshot { version: 2; strips: StripState[]; returns: ReturnState[]; master: MasterState }
+/**
+ * A group track, Ableton's: its member channels sum into a bus that is a whole channel strip of
+ * its own (inserts, trim, EQ, comp, sends, pan, fader) on the way to the master. Folded, the
+ * console shows the bus alone.
+ */
+export interface GroupState { id: string; name: string; hue: 1 | 2 | 3 | 4 | 5; members: number[]; folded: boolean; bus: StripState }
+
+export interface MixSnapshot { version: 2; strips: StripState[]; returns: ReturnState[]; groups?: GroupState[]; master: MasterState }
 
 /** How many insert slots a strip shows (Pro Tools' A–E). */
 export const SLOTS = 5;
@@ -84,6 +91,7 @@ export function migrate(m: Old): MixSnapshot | null {
       version: 2,
       strips: (m.strips ?? []).map((x: Old) => ({ ...STRIP, ...x, sends: [...(x.sends ?? [])], inserts: [...(x.inserts ?? [])] })),
       returns: (m.returns ?? defaultReturns()).map((r: Old) => ({ name: '', fader: 100, mute: false, ...r, inserts: [...(r.inserts ?? [])] })),
+      groups: (m.groups ?? []).map((g: Old) => ({ ...g, members: [...(g.members ?? [])], bus: { ...STRIP, ...g.bus, sends: [...(g.bus?.sends ?? [])], inserts: [...(g.bus?.inserts ?? [])] } })),
       master: { ...MASTER, ...(m.master ?? {}) },
     };
   }
@@ -105,7 +113,7 @@ export function migrate(m: Old): MixSnapshot | null {
 }
 
 /** Peak levels, 0–1: each strip post-fader, each return, the master after the limiter. */
-export interface Levels { strips: number[]; returns: number[]; master: number }
+export interface Levels { strips: number[]; returns: number[]; groups: number[]; master: number }
 
 /** What the transport needs from a console's player. */
 export interface PlayerLike {
@@ -125,6 +133,7 @@ export interface MixEngine {
   readonly player: PlayerLike;
   strips: StripState[];
   returns: ReturnState[];
+  groups: GroupState[];
   masterState: MasterState;
   /** Inserts that couldn't load, by id, with why. */
   failed: Record<string, string>;
@@ -135,6 +144,10 @@ export interface MixEngine {
   addReturn(name?: string): void;
   removeReturn(r: number): void;
   setMaster(patch: Partial<MasterState>): void;
+  setGroup(g: number, patch: Partial<Omit<GroupState, 'bus'>> & { bus?: Partial<StripState> }): void;
+  /** Group these channels (taking them out of any group they were in); returns the new group's index. */
+  group(members: number[], name?: string): number;
+  ungroup(g: number): void;
   reset(c: number): void;
   snapshot(): MixSnapshot;
   /** The snapshot with every plug-in's current state in it, for saving. */
@@ -159,6 +172,19 @@ export function forgetMix(sessionId: string) { try { localStorage.removeItem(mix
 /** Every strip with a send for every return, so the arrays line up. */
 export function fitSends(strips: StripState[], returns: number) {
   for (const s of strips) { s.sends = Array.from({ length: returns }, (_, r) => s.sends[r] ?? 0); }
+}
+
+/** A new group of `members` (in channel order), named and coloured to stand apart from `others`. */
+export function newGroup(members: number[], others: GroupState[], returns: number, name?: string): GroupState {
+  const used = new Set(others.map((g) => g.hue));
+  const hue = (([1, 2, 3, 4, 5] as const).find((h) => !used.has(h)) ?? (((others.length % 5) + 1) as 1 | 2 | 3 | 4 | 5));
+  return { id: uid(), name: name ?? `Group ${others.length + 1}`, hue, members: [...members].sort((a, b) => a - b), folded: false, bus: { ...STRIP, sends: Array(returns).fill(0), inserts: [] } };
+}
+
+/** Take `members` out of every group in `gs`, dropping groups left empty. */
+export function withoutMembers(gs: GroupState[], members: number[]) {
+  const out = new Set(members);
+  return gs.map((g) => ({ ...g, members: g.members.filter((c) => !out.has(c)) })).filter((g) => g.members.length);
 }
 
 /** A starting fader that leaves room when a whole band sums. */
