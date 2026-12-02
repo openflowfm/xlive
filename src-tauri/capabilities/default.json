@@ -11,6 +11,7 @@
     "dialog:allow-message",
     "opener:allow-reveal-item-in-dir",
     "core:window:allow-start-dragging",
+    "core:window:allow-set-theme",
     "updater:default"
   ]
 }
