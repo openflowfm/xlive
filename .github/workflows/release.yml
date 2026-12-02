@@ -15,6 +15,12 @@
 #   APPLE_API_KEY_ID            that key's ID
 #   APPLE_API_ISSUER            its issuer ID
 #
+# Updates in place (tauri.conf.json plugins.updater, update_check/update_install in lib.rs): with
+#   TAURI_SIGNING_PRIVATE_KEY           the updater's private key (`tauri signer generate`)
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password (may be empty)
+# every build also makes signed update bundles, and a release carries the latest.json that
+# installed apps read from GitHub's latest release. plugins.updater.pubkey must be its public key.
+#
 # The app is signed with the hardened runtime and src-tauri/Entitlements.plist, whose exceptions
 # let it load third-party Audio Units and VST3s. Windows is unsigned (the org has no Windows
 # code-signing certificate), so SmartScreen warns on first run.
@@ -36,6 +42,7 @@ jobs:
       kind: ${{ steps.plan.outputs.kind }}
       version: ${{ steps.plan.outputs.version }}
       signed: ${{ steps.secrets.outputs.signed }}
+      updates: ${{ steps.updates.outputs.updates }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -90,12 +97,28 @@ jobs:
           if [ "$KIND" = release ]; then exit 1; fi
           echo "signed=false" >> "$GITHUB_OUTPUT"
 
+      - name: Whether this build makes updates
+        id: updates
+        env:
+          KIND: ${{ steps.plan.outputs.kind }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -eu
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            if [ "$KIND" = release ]; then echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set: a release without it would strand installed apps."; exit 1; fi
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set: no update bundles this time."
+            echo "updates=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "updates=true" >> "$GITHUB_OUTPUT"
+
   mac:
     needs: guard
     runs-on: macos-26
     env:
       VERSION: ${{ needs.guard.outputs.version }}
       SIGNED: ${{ needs.guard.outputs.signed }}
+      UPDATES: ${{ needs.guard.outputs.updates }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -161,10 +184,12 @@ jobs:
         env:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -eu
           if [ "$SIGNED" != true ]; then export APPLE_SIGNING_IDENTITY=-; fi
-          config="{\"bundle\":{\"macOS\":{\"bundleVersion\":\"$GITHUB_RUN_NUMBER\"}}}"
+          config="{\"bundle\":{\"createUpdaterArtifacts\":$UPDATES,\"macOS\":{\"bundleVersion\":\"$GITHUB_RUN_NUMBER\"}}}"
           build() { npx tauri build --target universal-apple-darwin --bundles app,dmg --config "$config"; }
           if ! build; then
             echo "::warning::tauri build failed once (often the disk image's detach); trying again."
@@ -190,6 +215,12 @@ jobs:
             xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" \
               --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
             xcrun stapler staple "$dmg"
+          fi
+          # The update bundle is the notarised app, tarred and signed with the updater key.
+          if [ "$UPDATES" = true ]; then
+            src=$(ls src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz)
+            cp "$src" "release/xlive-flow_${VERSION}_universal.app.tar.gz"
+            cp "$src.sig" "release/xlive-flow_${VERSION}_universal.app.tar.gz.sig"
           fi
 
       # What a stranger's Mac will ask: spctl is Gatekeeper itself, and it rejects anything signed
@@ -225,6 +256,7 @@ jobs:
     runs-on: windows-latest
     env:
       VERSION: ${{ needs.guard.outputs.version }}
+      UPDATES: ${{ needs.guard.outputs.updates }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -246,11 +278,19 @@ jobs:
       # Unsigned: the org has no Windows code-signing certificate.
       - name: Build the installers
         shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          set -eux
-          npx tauri build --bundles nsis,msi
+          set -eu
+          npx tauri build --bundles nsis,msi --config "{\"bundle\":{\"createUpdaterArtifacts\":$UPDATES}}"
+          set -x
           mkdir -p release
           cp src-tauri/target/release/bundle/nsis/*-setup.exe "release/xlive-flow_${VERSION}_x64-setup.exe"
+          # The updater installs the NSIS setup itself (passive), checked against its .sig.
+          if [ "$UPDATES" = true ]; then
+            cp src-tauri/target/release/bundle/nsis/*-setup.exe.sig "release/xlive-flow_${VERSION}_x64-setup.exe.sig"
+          fi
           cp src-tauri/target/release/bundle/msi/*.msi "release/xlive-flow_${VERSION}_x64.msi"
 
       - uses: actions/upload-artifact@v7
@@ -271,6 +311,27 @@ jobs:
         with:
           path: assets
           merge-multiple: true
+
+      # What installed apps read from GitHub's latest release to learn of this one. Live once the
+      # draft is published, which is also what makes it "latest".
+      - name: latest.json
+        if: needs.guard.outputs.updates == 'true'
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          BASE: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ github.ref_name }}
+        run: |
+          set -eux
+          mac="xlive-flow_${VERSION}_universal.app.tar.gz"
+          win="xlive-flow_${VERSION}_x64-setup.exe"
+          jq -n --arg version "$VERSION" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg notes "What's new: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ github.ref_name }}" \
+            --arg mac "$BASE/$mac" --rawfile macsig "assets/$mac.sig" \
+            --arg win "$BASE/$win" --rawfile winsig "assets/$win.sig" \
+            '{version: $version, notes: $notes, pub_date: $date, platforms: {
+               "darwin-aarch64": {url: $mac, signature: $macsig},
+               "darwin-x86_64": {url: $mac, signature: $macsig},
+               "windows-x86_64": {url: $win, signature: $winsig}}}' > assets/latest.json
+          cat assets/latest.json
 
       - name: Open the draft
         env:

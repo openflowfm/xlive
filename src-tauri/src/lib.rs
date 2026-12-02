@@ -186,12 +186,36 @@ fn cancel_export(state: State<'_, AppState>) {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+// ---------------------------------------------------------------- updates
+// The app reads latest.json on GitHub's latest release (tauri.conf.json, plugins.updater), and
+// installs a newer signed bundle in place on request, then restarts.
+
+#[derive(Serialize)]
+struct UpdateInfo { version: String, notes: Option<String> }
+
+#[tauri::command]
+async fn update_check(app: tauri::AppHandle) -> Result<Option<UpdateInfo>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    Ok(update.map(|u| UpdateInfo { version: u.version, notes: u.body }))
+}
+
+#[tauri::command]
+async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    let Some(update) = update else { return Err("already up to date".into()) };
+    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    app.restart();
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![scan, levels, read_block, export, cancel_export, mixer_open, mixer_apply, mixer_close, mixer_play, mixer_pause, mixer_seek, mixer_status, mixer_states, mixer_render, plugin_editor, plugin_list])
+        .invoke_handler(tauri::generate_handler![scan, levels, read_block, export, cancel_export, mixer_open, mixer_apply, mixer_close, mixer_play, mixer_pause, mixer_seek, mixer_status, mixer_states, mixer_render, plugin_editor, plugin_list, update_check, update_install])
         .run(tauri::generate_context!())
         .expect("error while running xlive[flow]");
 }

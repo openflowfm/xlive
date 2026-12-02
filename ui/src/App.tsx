@@ -3,6 +3,7 @@ import { Button, Checkbox, Group, Icon, Modal, Popover, Segmented, Sheet, Stack,
 import { backend, isApp, type Dest, type Item, type Location, type Progress } from './backend';
 import { hms, outputBytes } from './engine/core.js';
 import { ThemeChooser } from './Themes';
+import { UpdateButton } from './Update';
 import { ConsoleView, Transport } from './Console';
 import { Console as WebConsole, loadMix, saveMix, withLinks, type MixEngine as Engine } from './audio/console';
 import { NativeConsole, nativeAvailable } from './audio/native';
@@ -211,6 +212,7 @@ export function App() {
         <Button label="?" size="icon" variant="quiet" name="How it works" tip="How it works" onPress={() => setSheet('how')} />
         <Button label="Theme" variant="quiet" popup="dialog" onPress={() => setSheet('settings')} />
         {!isApp && <Downloads />}
+        {isApp && <UpdateButton />}
       </header>
 
       {!isApp && !cur && (
