@@ -70,6 +70,8 @@ export interface MixSnapshot {
   version: 2; strips: StripState[]; returns: ReturnState[]; groups?: GroupState[]; master: MasterState;
   /** The stereo pairs this mix was made with (older mixes have none). */
   links?: Link[];
+  /** Channels switched off (unchecked in the Channels view): silent, settings kept. */
+  off?: number[];
 }
 
 /** How many insert slots a strip shows (Pro Tools' A–E). */
@@ -181,6 +183,9 @@ export interface MixEngine {
   masterState: MasterState;
   /** Linked stereo pairs, fixed for this console's life (a relink builds a new console). */
   readonly links: Link[];
+  /** Channels switched off (unchecked in the Channels view): silent and off the console, settings kept. */
+  readonly off: number[];
+  setOff(channels: number[]): void;
   /** Inserts that couldn't load, by id, with why. */
   failed: Record<string, string>;
   /** Called when something changes underneath the UI (a plug-in failed to load, playback ended). */

@@ -56,8 +56,12 @@ export function App() {
     setCur(it);
     reading.current = it.key;
     setStatus((s) => (s.kind === 'running' ? s : { kind: 'idle' }));
-    setState((all) => all[it.key] ? all : {
-      ...all, [it.key]: { sel: new Set(Array.from({ length: it.session.channels }, (_, i) => i)), names: it.names ?? [], links: loadLinks(it.session.id) },
+    setState((all) => {
+      if (all[it.key]) return all;
+      // Channels unchecked last time stay unchecked (and off the console) until checked again.
+      const off = loadHidden(it.session.id);
+      const every = Array.from({ length: it.session.channels }, (_, i) => i);
+      return { ...all, [it.key]: { sel: new Set(off ? every.filter((c) => !off.includes(c)) : every), names: it.names ?? [], links: loadLinks(it.session.id), touched: !!off } };
     });
     try {
       const levels = await backend.levels(it);
@@ -98,6 +102,13 @@ export function App() {
   const st = cur ? state[cur.key] : undefined;
   const s = cur?.session;
   const n = st?.sel.size ?? 0;
+
+  // Unchecked channels are hidden: off the console and out of the mix, their settings kept. A
+  // linked pair goes as one: either side unchecked takes the whole stereo strip with it.
+  const off = s && st ? offChannels(s.channels, st.sel, st.links ?? []) : [];
+  const offKey = off.join(',');
+  useEffect(() => { if (cur && st?.touched) saveHidden(cur.session.id, off); }, [cur, st?.touched, offKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { engine?.setOff(off); }, [engine, offKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const need = s ? outputBytes(s, n, bits) : 0;
   const free = cur && isApp ? backend.free(cur, dest) : null;
 
@@ -240,7 +251,9 @@ export function App() {
         ) : (
           <section className="xl-main" aria-label={title(s)}>
             {s.warnings.map((w) => <Text key={w} role="caption" tone="warning">{w}</Text>)}
-            {view === 1 && engine ? <ConsoleView engine={engine} live={live.length ? live : Array.from({ length: s.channels }, (_, c) => c)}
+            {view === 1 && engine ? <ConsoleView engine={engine} live={(live.length ? live : Array.from({ length: s.channels }, (_, c) => c)).filter((c) => !off.includes(c))}
+                hidden={live.filter((c) => off.includes(c) && !(st.links ?? []).some(([a, b]) => b === c && off.includes(a)))
+                  .map((c) => { const p = (st.links ?? []).find(([a]) => a === c); return p ? [p[0], p[1]] : [c]; })}
                 onChange={() => saveSoon(engine, s.id)}
                 stems={st.sel}
                 onStem={(cs, on) => patch(cur.key, (x) => { const sel = new Set(x.sel); for (const c of cs) { if (on) sel.add(c); else sel.delete(c); } return { ...x, sel, touched: true }; })}
@@ -388,6 +401,21 @@ const hasSignal = (v: number | null | undefined) => v != null && v > -90;
  * Stereo links kept per recording in local storage (never on the card), as [L, R] channel pairs.
  * Older builds kept only the left channel of each neighbour pair (`n` meaning [n, n + 1]); those read as such.
  */
+/** Every channel left unchecked (and so hidden): a pair's two sides go together. */
+function offChannels(channels: number, sel: Set<number>, links: Link[]): number[] {
+  const off = new Set(Array.from({ length: channels }, (_, c) => c).filter((c) => !sel.has(c)));
+  for (const [a, b] of links) if (off.has(a) || off.has(b)) { off.add(a); off.add(b); }
+  return [...off].sort((a, b) => a - b);
+}
+
+/** Hidden (unchecked) channels, kept per recording like its links. Null when never set. */
+function loadHidden(id: string): number[] | null {
+  try { const v = JSON.parse(localStorage.getItem(`xlive.hidden.${id}`) ?? 'null'); return Array.isArray(v) ? v.filter((c) => Number.isInteger(c)) : null; } catch { return null; }
+}
+function saveHidden(id: string, off: number[]) {
+  try { localStorage.setItem(`xlive.hidden.${id}`, JSON.stringify(off)); } catch { /* not kept */ }
+}
+
 function loadLinks(id: string): Link[] {
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(`xlive.links.${id}`) || '[]');
@@ -492,7 +520,7 @@ function Tile({ chans, st, disabled, hint, partners, onSeek, onToggle, onName, o
         e.preventDefault(); setMenu(true);
       }}>
       <div className="xl-ch-top xl-compact">
-        <Checkbox checked={on} disabled={disabled} onChange={onToggle} aria-label={`Export channel ${nums}`} size="small" />
+        <Checkbox checked={on} disabled={disabled} onChange={onToggle} aria-label={`Show and export channel ${nums} (unchecked: hidden from the console, out of the mix)`} size="small" />
         <Text role="label" tone={on ? 'accent' : 'muted'} tabular className="xl-ch-n">{nums}</Text>
         {chans.map((c) => (
           <input key={c} className="xl-ch-name" value={st.names[c] ?? ''} placeholder={pair ? (c === chans[0] ? 'L' : 'R') : `Ch ${c + 1}`} spellCheck={false} disabled={disabled}

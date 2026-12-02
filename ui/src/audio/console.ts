@@ -102,6 +102,8 @@ export class Console implements MixEngine {
 
   /** Linked stereo pairs, [L, R]: each runs through L's strip; R has none of its own. */
   readonly links: Link[];
+  /** Channels switched off (unchecked in the Channels view): muted, their settings kept. */
+  off: number[] = [];
   private partner = new Map<number, number>();
   private hidden = new Set<number>();
 
@@ -242,7 +244,7 @@ export class Console implements MixEngine {
 
   /** Everything a mix is: every strip (names included), the returns and the master. */
   snapshot(): MixSnapshot {
-    return { version: 2, strips: this.strips.map((x) => structuredClone(x)), returns: this.returns.map((r) => structuredClone(r)), groups: this.groups.map((g) => structuredClone(g)), master: { ...this.masterState }, links: this.links.map(([a, b]) => [a, b] as Link) };
+    return { version: 2, strips: this.strips.map((x) => structuredClone(x)), returns: this.returns.map((r) => structuredClone(r)), groups: this.groups.map((g) => structuredClone(g)), master: { ...this.masterState }, links: this.links.map(([a, b]) => [a, b] as Link), off: [...this.off] };
   }
   async saveable() { return this.snapshot(); }
 
@@ -261,12 +263,14 @@ export class Console implements MixEngine {
   reset(c: number) { this.set(c, { ...STRIP, name: this.strips[c].name, fader: this.strips[c].fader, sends: this.returns.map(() => 0), inserts: this.strips[c].inserts }); }
 
   /** Anything soloed, anywhere: then only soloed channels, groups and their members sound. */
-  private soloing() { return this.strips.some((s, c) => s.solo && !this.hidden.has(c)) || this.groups.some((g) => g.bus.solo); }
+  setOff(channels: number[]) { this.off = [...channels]; this.applyAll(); }
+
+  private soloing() { return this.strips.some((s, c) => s.solo && !this.hidden.has(c) && !this.off.includes(c)) || this.groups.some((g) => g.bus.solo); }
 
   private applyStrip(c: number) {
     const x = this.strips[c];
     const inSolo = this.groups.find((g) => g.members.includes(c))?.bus.solo ?? false;
-    this.applyNodes(this.chains[c], x, this.soloing() ? x.solo || inSolo : !x.mute);
+    this.applyNodes(this.chains[c], x, !this.off.includes(c) && (this.soloing() ? x.solo || inSolo : !x.mute));
   }
 
   private applyGroup(g: number) {
@@ -328,6 +332,7 @@ export class Console implements MixEngine {
     const off = new OfflineAudioContext(2, frames, this.s.sampleRate);
     const twin = new Console(this.s, this.read, this.live, [], off, this.links);
     twin.restore(this.snapshot());
+    twin.setOff(this.off);
     await twin.player.schedule(Math.floor(from * this.s.sampleRate), frames);
     return off.startRendering();
   }

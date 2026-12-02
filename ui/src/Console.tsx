@@ -588,8 +588,10 @@ function Master({ m, rows, meters, set }: { m: MasterState; rows: number; meters
 }
 
 /** The console: an input module for every channel with signal, the return tracks, and the master. */
-export function ConsoleView({ engine, live, onChange, onName, stems, onStem }: {
+export function ConsoleView({ engine, live, onChange, onName, stems, onStem, hidden }: {
   engine: MixEngine; live: number[]; onChange(): void; onName(c: number, name: string): void;
+  /** Channels with signal unchecked in the Channels view, so not shown (a pair as one), to show again. */
+  hidden?: number[][];
   /** The channels going out as stems, and how to change that (the Channels view's selection). */
   stems?: Set<number>; onStem?(channels: number[], on: boolean): void;
 }) {
@@ -700,6 +702,7 @@ export function ConsoleView({ engine, live, onChange, onName, stems, onStem }: {
         </Text>
         <Button label={sel.length ? `Group ${sel.length}` : 'Group'} variant={sel.length ? 'primary' : 'quiet'} disabled={!sel.length} onPress={groupSel} tip="⌘G" />
         {sel.length > 0 && <Button label="Clear" variant="quiet" onPress={() => setSel([])} tip="Esc" />}
+        {hidden && hidden.length > 0 && onStem && <HiddenChip engine={engine} hidden={hidden} onShow={(cs) => onStem(cs, true)} />}
         <span className="xl-ctools-fill" />
         <label className="xl-ctools-width" title="Track width">
           <span aria-hidden>|↔|</span>
@@ -732,4 +735,40 @@ export function ConsoleView({ engine, live, onChange, onName, stems, onStem }: {
 export function useStored(key: string, initial: number) {
   const [value, setValue] = useState(() => { try { const v = Number(localStorage.getItem(key)); return Number.isFinite(v) && v > 0 ? v : initial; } catch { return initial; } });
   return { value, set: (v: number) => { setValue(v); try { localStorage.setItem(key, String(v)); } catch { /* not kept */ } } };
+}
+
+/**
+ * "3 hidden": the channels unchecked in the Channels view (off the console and out of the mix),
+ * with a list to bring any of them back, or all at once. Their settings come back as they were.
+ */
+function HiddenChip({ engine, hidden, onShow }: { engine: MixEngine; hidden: number[][]; onShow(channels: number[]): void }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLSpanElement>(null);
+  const label = (u: number[]) => {
+    const nums = u.length === 2 ? `${u[0] + 1}${u[1] === u[0] + 1 ? '–' : '+'}${u[1] + 1}` : `${u[0] + 1}`;
+    const name = u.length === 2 ? pairName(engine.strips[u[0]]?.name ?? '', engine.strips[u[1]]?.name ?? '') : engine.strips[u[0]]?.name?.trim();
+    return { nums, name };
+  };
+  return (
+    <span ref={anchor} className="xl-hidden-chip">
+      <Button label={`${hidden.length} hidden`} symbol="caret" variant="quiet" popup="menu" expanded={open} onPress={() => setOpen((o) => !o)}
+        tip="Channels unchecked in the Channels view: off the console and out of the mix" />
+      {open && (
+        <Popover anchor={anchor} label="Hidden channels" role="dialog" className="xl-panel xl-menu" onDismiss={() => setOpen(false)}>
+          <Text role="caption" tone="muted" className="xl-menu-head">Unchecked in Channels: out of the mix</Text>
+          <div className="xl-menu-list">
+            {hidden.map((u, i) => {
+              const { nums, name } = label(u);
+              return (
+                <button key={u.join('-')} type="button" className="xl-menu-row" autoFocus={i === 0} onClick={() => { onShow(u); if (hidden.length === 1) setOpen(false); }}>
+                  <span><span className="xl-menu-num">{nums}</span> {name || `Ch ${nums}`}</span><span className="xl-menu-note">show</span>
+                </button>
+              );
+            })}
+          </div>
+          <button type="button" className="xl-menu-row xl-menu-all" onClick={() => { onShow(hidden.flat()); setOpen(false); }}>Show all {hidden.length}</button>
+        </Popover>
+      )}
+    </span>
+  );
 }

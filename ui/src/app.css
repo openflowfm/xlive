@@ -134,7 +134,7 @@ html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: tr
   flex: 1; min-height: 0; overflow: auto; display: grid; gap: var(--space-2);
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); grid-auto-rows: minmax(112px, 1fr); align-content: stretch;
 }
-.xl-ch { min-height: 0; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius-control); opacity: .7; }
+.xl-ch { min-height: 0; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius-control); opacity: .5; }
 .xl-ch[data-on] { opacity: 1; }
 .xl-ch-top { display: flex; align-items: center; gap: var(--space-2); min-width: 0; height: var(--xl-control-h-compact); }
 .xl-ch-top [data-hot] { color: var(--danger); }
@@ -374,6 +374,11 @@ html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: tr
 .xl-ctools .lib-button, .xl-ctools .yh-button { --control-h: var(--xl-control-h-compact); }
 .xl-ctools-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .xl-ctools-fill { flex: 1; }
+/* "3 hidden": unchecked channels, a compact quiet button opening a list to bring them back. */
+.xl-hidden-chip { display: inline-flex; flex: none; }
+.xl-hidden-chip .yh-button, .xl-hidden-chip .lib-button { font-size: var(--xl-type-caption); padding-inline: var(--xl-control-pad-compact); }
+.xl-menu-num { display: inline-block; min-width: 3ch; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.xl-menu-all { justify-content: center; border-top: var(--border-width) solid var(--border); border-radius: 0; margin-top: var(--space-1); color: var(--accent); }
 .xl-ctools-width { display: flex; align-items: center; gap: var(--space-1); color: var(--text-3); font-size: var(--xl-type-caption); }
 .xl-ctools-width input { width: 96px; accent-color: var(--accent); }
 .xl-console-body { position: relative; flex: 1; min-height: 0; display: flex; gap: var(--space-2); }
