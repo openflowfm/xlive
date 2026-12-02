@@ -152,7 +152,12 @@ export function migrate(m: Old): MixSnapshot | null {
 }
 
 /** Peak levels, 0–1: each strip post-fader, each return, the master after the limiter. */
-export interface Levels { strips: number[]; returns: number[]; groups: number[]; master: number }
+export interface Levels {
+  strips: number[]; returns: number[]; groups: number[]; master: number;
+  /** Compressor gain reduction (dB) per channel and group bus; the master's two sides (peak and
+   *  RMS for the VUs), its bus compressor's reduction, and momentary loudness (LUFS). */
+  gr?: number[]; groupGr?: number[]; lr?: [number, number]; vu?: [number, number]; masterGr?: number; lufs?: number;
+}
 
 /** What the transport needs from a console's player. */
 export interface PlayerLike {

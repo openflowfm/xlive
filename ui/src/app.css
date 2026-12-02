@@ -364,3 +364,135 @@ html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: tr
 .xl-strip[data-selected] { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .xl-strip[data-selected] .xl-chnum { background: var(--accent); color: var(--surface-1, #000); }
 .xl-selbar { position: absolute; left: 50%; bottom: var(--space-2); transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); border-radius: 8px; }
+
+/* ── Console 1.0 (Figma "1.0 MVP"): an 88R-style strip. Knobs in two staggered columns between
+   printed band lines, each band's name at its right edge; keys are zen LampButtons; the knob area
+   and the fader area share the height at a line you can drag (--xl-lower), and every track is
+   --xl-track wide. The master is a mastering chain under a VU pair. */
+.xl-console { --xl-track: 80px; --xl-lower: 250px; flex-direction: column; gap: var(--space-1); }
+.xl-ctools { flex: none; display: flex; align-items: center; gap: var(--space-2); min-height: var(--xl-control-h-compact); padding: 0 2px; }
+.xl-ctools .lib-button, .xl-ctools .yh-button { --control-h: var(--xl-control-h-compact); }
+.xl-ctools-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.xl-ctools-fill { flex: 1; }
+.xl-ctools-width { display: flex; align-items: center; gap: var(--space-1); color: var(--text-3); font-size: var(--xl-type-caption); }
+.xl-ctools-width input { width: 96px; accent-color: var(--accent); }
+.xl-console-body { position: relative; flex: 1; min-height: 0; display: flex; gap: var(--space-2); }
+.xl-selbar { display: none; }
+
+.xl-strips, .xl-bus { align-items: stretch; }
+.xl-strip { width: var(--xl-track); padding: 3px 3px 2px; gap: 0; }
+.xl-strip[data-stereo] { width: calc(var(--xl-track) + var(--space-3)); }
+.xl-strip-return { width: var(--xl-track); }
+.xl-strip-master { width: calc(var(--xl-track) * 2.5); }
+.xl-group-strips > .xl-strip { height: auto; }
+
+/* Knobs up top, scrolling if the split leaves them too little room; faders below, fixed height. */
+.xl-knobs { flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; display: flex; flex-direction: column; }
+.xl-knobs::-webkit-scrollbar { display: none; }
+.xl-lower { flex: none; height: var(--xl-lower); display: flex; flex-direction: column; gap: 2px; border-top: var(--border-width) solid var(--border-strong); padding-top: 3px; }
+.xl-lower .xl-strip-fader { flex: 1 1 0; min-height: 0; }
+.xl-strip-keys { display: flex; flex-direction: column; gap: 2px; align-items: stretch; }
+.xl-strip-keys .xl-strip-ms { border-top: 0; padding: 0; justify-content: stretch; }
+.xl-strip-keys .xl-strip-ms > * { flex: 1; min-width: 0; }
+.xl-strip-keys .yh-lamp, .xl-strip-keys .lib-lamp { width: 100%; }
+.xl-key-gap { display: block; height: calc(var(--xl-type-micro) + 8px); }
+
+/* Bands: printed hairlines with a step where the band changes, its name in small capitals. */
+.xl-band {
+  position: relative; display: flex; align-items: flex-start; justify-content: space-between; gap: 2px;
+  padding: 3px 2px calc(var(--xl-type-micro) + 3px); border-top: var(--border-width) solid var(--border);
+}
+.xl-band::before { content: ""; position: absolute; top: -1px; right: 0; width: 10px; height: 4px; border-top: var(--border-width) solid var(--border-strong); transform: skewX(-45deg); transform-origin: left top; }
+.xl-band[data-band]::after {
+  content: attr(data-band); position: absolute; right: 2px; bottom: 1px;
+  font-family: var(--font-sans); font-size: var(--xl-type-micro); letter-spacing: var(--xl-track-micro); color: var(--text-4); font-weight: var(--weight-strong);
+}
+.xl-band > :nth-child(2), .xl-band > .xl-col:nth-child(2) { margin-top: 10px; } /* the stagger */
+.xl-band[data-off] .yh-knob { opacity: .45; }
+.xl-band-pan { justify-content: center; padding-bottom: 3px; }
+.xl-band-pan > :nth-child(2) { margin-top: 0; }
+.xl-strip[data-stereo] .xl-band-pan .yh-knob { --yh-knob-ring: 24px; }
+.xl-sends { flex-wrap: wrap; justify-content: space-around; }
+.xl-sends > * { margin-top: 0 !important; }
+.xl-sends > :nth-child(even) { margin-top: 10px !important; }
+.xl-band-fx { padding-bottom: 3px; }
+.xl-col { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.xl-keys { gap: 4px; }
+.xl-keys-row { display: flex; justify-content: flex-start; padding: 3px 2px; border-top: var(--border-width) solid var(--border); }
+.xl-strip .yh-lamp, .xl-strip .lib-lamp { font-size: var(--xl-type-micro); }
+
+/* Knob sizes: big for the main controls, smaller for a band's frequency and Q. */
+.xl-k { display: inline-flex; }
+.xl-strip .xl-k[data-size="lg"] .yh-knob { --yh-knob-ring: calc(var(--xl-track) * .38); }
+.xl-strip .xl-k[data-size="md"] .yh-knob { --yh-knob-ring: calc(var(--xl-track) * .32); }
+.xl-strip .xl-k[data-size="sm"] .yh-knob { --yh-knob-ring: calc(var(--xl-track) * .28); }
+.xl-strip .xl-k[data-size="xs"] .yh-knob { --yh-knob-ring: calc(var(--xl-track) * .22); }
+
+/* LEDs: signal by the gain, gain reduction by the compressor. */
+.xl-led { display: block; width: 5px; height: 5px; border-radius: 50%; background: color-mix(in oklab, var(--success) 20%, var(--surface-2)); }
+.xl-led[data-on] { background: var(--success); box-shadow: 0 0 4px var(--success); }
+.xl-led[data-hot] { background: var(--danger); box-shadow: 0 0 4px var(--danger); }
+.xl-gr { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; padding-top: 4px; }
+.xl-gr i { display: block; width: 9px; height: 3px; border-radius: 1px; background: color-mix(in oklab, var(--warning) 18%, var(--surface-2)); }
+.xl-gr i[data-on] { background: var(--warning); }
+.xl-gr i[data-on][data-hot] { background: var(--danger); }
+.xl-gr b { font-size: var(--xl-type-micro); font-weight: var(--weight-strong); color: var(--text-4); letter-spacing: var(--xl-track-micro); }
+.xl-gr-wide .xl-gr { flex-direction: row-reverse; padding: 0; }
+.xl-gr-wide .xl-gr i { width: 4px; height: 9px; }
+
+/* A return's display: its effect and the setting that matters, an LCD under glass. */
+.xl-lcd-fx, .xl-lufs { display: flex; flex-direction: column; align-items: center; padding: 3px 2px; margin: 2px 0 3px; border-radius: 4px; font-family: var(--font-readout, var(--font-mono)); line-height: 1.1; }
+.xl-lcd-fx b, .xl-lufs b { font-size: var(--xl-type-caption); color: var(--success); font-weight: var(--weight-strong); letter-spacing: .06em; }
+.xl-lcd-fx span, .xl-lufs span { font-size: var(--xl-type-micro); color: color-mix(in oklab, var(--success) 70%, var(--text-3)); white-space: nowrap; }
+
+/* The master: a VU pair, then the chain's sections, each a printed header with its IN key. */
+.xl-strip-master .xl-knobs { gap: 0; }
+.xl-vus { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 2px 0 4px; }
+.xl-needle { border-radius: 5px; padding: 2px; background: color-mix(in oklab, #f4e7c0 82%, var(--surface-2)); }
+.xl-needle svg { display: block; width: 100%; height: auto; }
+.xl-needle-tick { stroke: #2b2418; stroke-width: 1; }
+.xl-needle-red { stroke: #c23b22; stroke-width: 2; }
+.xl-needle-vu { font: 700 9px var(--font-sans); fill: #2b2418; text-anchor: middle; }
+.xl-needle-hand { stroke: #1b1610; stroke-width: 1.2; transition: transform .3s cubic-bezier(.3,.6,.4,1); }
+.xl-msec { border-top: var(--border-width) solid var(--border); padding: 2px 0 4px; }
+.xl-msec header { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 2px 2px; }
+.xl-msec header span { font-size: var(--xl-type-micro); letter-spacing: var(--xl-track-micro); text-transform: uppercase; font-weight: var(--weight-strong); color: var(--text-3); padding: 1px 4px; border-radius: 3px; box-shadow: inset 0 0 0 var(--border-width) var(--border); }
+.xl-msec-body { display: grid; grid-template-columns: repeat(3, 1fr); justify-items: center; align-items: center; row-gap: 2px; }
+.xl-msec[data-off] .xl-msec-body { opacity: .45; }
+.xl-strip-master .xl-k[data-size="md"] .yh-knob { --yh-knob-ring: calc(var(--xl-track) * .34); }
+.xl-strip-master .xl-k[data-size="sm"] .yh-knob { --yh-knob-ring: calc(var(--xl-track) * .24); }
+.xl-gr-wide, .xl-lufs { grid-column: span 1; }
+.xl-strip-master .xl-strip-fader { gap: 3px; }
+
+/* The line between knobs and faders, across the whole console: drag it. */
+.xl-split { position: absolute; left: 0; right: 0; bottom: calc(var(--xl-lower) + 2px); height: 7px; margin-bottom: -3px; cursor: row-resize; z-index: 4; }
+.xl-split:hover, .xl-split:focus-visible { background: linear-gradient(transparent 3px, var(--accent) 3px, var(--accent) 4px, transparent 4px); outline: none; }
+
+/* A group's bar sits above its strips; the others leave it room. */
+.xl-console[data-grouped] .xl-strips > .xl-strip, .xl-console[data-grouped] .xl-bus { margin-top: 0; }
+.xl-console[data-grouped] .xl-strips > .xl-strip { margin-top: var(--xl-gbar); }
+.xl-console[data-grouped] .xl-bus { padding-top: var(--xl-gbar); }
+/* Keys: small hardware caps, lit amber (in), green (EQ in, solo) or red (stem) when pressed. */
+.xl-key {
+  all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 0; height: calc(var(--xl-type-micro) + 8px); padding: 0 4px; border-radius: 3px;
+  font-family: var(--font-sans); font-size: var(--xl-type-micro); font-weight: var(--weight-strong); letter-spacing: var(--xl-track-micro); white-space: nowrap;
+  color: var(--text-2); background: linear-gradient(var(--surface-3, var(--surface-2)), var(--surface-2));
+  box-shadow: inset 0 0 0 var(--border-width) var(--border-strong), 0 1px 0 rgba(0,0,0,.35);
+}
+.xl-key:hover { color: var(--text-1); }
+.xl-key:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.xl-key[aria-pressed="true"] { color: #1a1206; background: var(--warning); box-shadow: 0 0 6px color-mix(in oklab, var(--warning) 60%, transparent); }
+.xl-key[data-hue="green"][aria-pressed="true"] { background: var(--success); box-shadow: 0 0 6px color-mix(in oklab, var(--success) 60%, transparent); }
+.xl-key[data-hue="red"][aria-pressed="true"] { color: #fff; background: var(--danger); box-shadow: 0 0 6px color-mix(in oklab, var(--danger) 60%, transparent); }
+.xl-key[data-wide] { width: 100%; }
+.xl-keys .xl-key { width: 100%; }
+.xl-strip-keys .xl-strip-ms .xl-key { flex: 1; }
+/* The sessions sidebar folds away to give the console its width. */
+.xl-side-toggle { all: unset; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 5px; color: var(--text-3); flex: none; }
+.xl-side-toggle:hover { color: var(--text-1); background: var(--surface-2); }
+.xl-side-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.xl-side-toggle[aria-pressed="true"] { color: var(--text-2); }
+.xl-page[data-side="closed"] .xl-window { grid-template-columns: 0 minmax(0, 1fr); }
+.xl-page[data-side="closed"] .xl-side { visibility: hidden; padding: 0; border: 0; overflow: hidden; }
+.xl-page[data-view="console"] .xl-window { max-width: none; }

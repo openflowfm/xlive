@@ -35,6 +35,9 @@ export function App() {
   const [sheet, setSheet] = useState<'settings' | 'how' | null>(null);
   const busy = status.kind === 'running';
   const [view, setView] = useState(0); // 0: Channels (export), 1: Console (mix)
+  // The sessions sidebar folds away (kept for next time), to give the console the width.
+  const [sideOpen, setSideOpen] = useState(() => { try { return localStorage.getItem('xlive.side') !== 'closed'; } catch { return true; } });
+  const toggleSide = () => setSideOpen((o) => { try { localStorage.setItem('xlive.side', o ? 'closed' : 'open'); } catch { /* not kept */ } return !o; });
   const [show, setShow] = useState(0); // Channels filter: 0 all, 1 with signal, 2 silent
   const [engine, setEngine] = useState<Engine | null>(null);
   // In a browser the page stands in for the desktop the app's frosted window floats over:
@@ -164,10 +167,13 @@ export function App() {
   }, [engine, s, view]);
 
   return (
-    <div className="xl-page" data-app={isApp || undefined} data-view={view === 1 ? 'console' : undefined} style={desk ? { background: desk } : undefined}>
+    <div className="xl-page" data-app={isApp || undefined} data-view={view === 1 ? 'console' : undefined} data-side={sideOpen ? undefined : 'closed'} style={desk ? { background: desk } : undefined}>
       {/* A control bar after Ableton's: small clusters in sunken wells, readouts in a mono face,
           thin rules between groups, so it holds a lot and still reads calm. */}
       <header className="xl-head xl-compact" data-tauri-drag-region>
+        <button type="button" className="xl-side-toggle" aria-pressed={sideOpen} aria-label={sideOpen ? 'Hide sessions' : 'Show sessions'} title={sideOpen ? 'Hide sessions' : 'Show sessions'} onClick={toggleSide}>
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden><rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" /><line x1="6" y1="3" x2="6" y2="13" stroke="currentColor" /></svg>
+        </button>
         <a className="xl-brand" href="./" aria-label="xlive[flow] home">
           <img src="assets/icon.svg" alt="" width={16} height={16} />
           <span className="xl-brand-word">xlive<span className="xl-flow">[flow]</span></span>
@@ -236,6 +242,8 @@ export function App() {
             {s.warnings.map((w) => <Text key={w} role="caption" tone="warning">{w}</Text>)}
             {view === 1 && engine ? <ConsoleView engine={engine} live={live.length ? live : Array.from({ length: s.channels }, (_, c) => c)}
                 onChange={() => saveSoon(engine, s.id)}
+                stems={st.sel}
+                onStem={(cs, on) => patch(cur.key, (x) => { const sel = new Set(x.sel); for (const c of cs) { if (on) sel.add(c); else sel.delete(c); } return { ...x, sel, touched: true }; })}
                 onName={(c, v) => patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; return { ...x, names }; })} /> : (
             <Channels st={st} channels={s.channels} show={show} onShow={setShow} busy={busy} gridRef={gridRef}
               onSeek={engine ? (f) => engine.player.seek(f * s.duration) : undefined}

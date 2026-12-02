@@ -311,7 +311,12 @@ export class Console implements MixEngine {
     // A pair's L meter is its L channel's, its R meter its R channel's.
     const strips = this.chains.map((c) => (c.pair ? c.strip.stereoLevels()[0] : c.strip.level()));
     for (const [a, b] of this.partner) strips[b] = this.chains[a].strip.stereoLevels()[1];
-    return { strips, returns: this.rets.map((r) => peakOf(r.meter)), groups: this.gchains.map((g) => Math.max(...g.strip.stereoLevels())), master: peakOf(this.meter) };
+    const master = peakOf(this.meter);
+    return {
+      strips, returns: this.rets.map((r) => peakOf(r.meter)), groups: this.gchains.map((g) => Math.max(...g.strip.stereoLevels())), master,
+      // The browser's compressor reports its own reduction; its master has no chain to meter.
+      gr: this.chains.map((c) => -c.comp.reduction), groupGr: this.gchains.map((g) => -g.comp.reduction), lr: [master, master], vu: [master * 0.5, master * 0.5],
+    };
   }
 
   /**

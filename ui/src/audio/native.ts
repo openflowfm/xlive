@@ -26,7 +26,7 @@ export function plugins(refresh = false): Promise<PluginInfo[]> {
 const inserts = (m: { strips: StripState[]; returns: ReturnState[]; groups?: GroupState[] }) =>
   [...m.strips.flatMap((s) => s.inserts), ...m.returns.flatMap((r) => r.inserts), ...(m.groups ?? []).flatMap((g) => g.bus.inserts)];
 
-interface Status { position: number; playing: boolean; ended: boolean; strips: number[]; returns: number[]; groups: number[]; master: number }
+interface Status extends Levels { position: number; playing: boolean; ended: boolean }
 
 class NativePlayer implements PlayerLike {
   onEnded?: () => void;
@@ -89,7 +89,7 @@ export class NativeConsole implements MixEngine {
       const s = await this.call<Status>('mixer_status');
       const was = this.player.isPlaying;
       this.player.update(s);
-      this.meters = { strips: s.strips, returns: s.returns, groups: s.groups ?? [], master: s.master };
+      this.meters = { strips: s.strips, returns: s.returns, groups: s.groups ?? [], master: s.master, gr: s.gr, groupGr: s.groupGr, lr: s.lr, vu: s.vu, masterGr: s.masterGr, lufs: s.lufs };
       if (was !== this.player.isPlaying) this.onUpdate?.();
     } catch { /* not open yet, or replaced */ }
   }
