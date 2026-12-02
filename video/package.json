@@ -1,0 +1,25 @@
+{
+  "name": "@openflow/xlive-demo",
+  "private": true,
+  "description": "The xlive[flow] demo video: the Storybook Tour, recorded muted, cut in Remotion with titles and an offline-rendered soundtrack.",
+  "type": "module",
+  "scripts": {
+    "record": "node scripts/record.mjs xlive-flow-user-stories--tour public/tour",
+    "soundtrack": "node scripts/soundtrack.mjs public/song2.wav 300 40 && node scripts/soundtrack.mjs public/song3.wav 441 75",
+    "studio": "remotion studio src/index.ts",
+    "render": "remotion render src/index.ts Demo out/xlive-flow-demo.mp4",
+    "still": "remotion still src/index.ts Demo out/still.png",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.534",
+    "@remotion/google-fonts": "4.0.534",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "remotion": "4.0.534"
+  },
+  "devDependencies": {
+    "@types/react": "^19",
+    "typescript": "^5"
+  }
+}
