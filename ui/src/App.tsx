@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Button, Checkbox, Group, Modal, Segmented, Sheet, Stack, StatusDot, Surface, Text, resolveSkin, useSkin, useSystemMode } from '@satoramoto/zen';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Button, Checkbox, Group, Modal, Popover, Segmented, Sheet, Stack, StatusDot, Surface, Text, resolveSkin, useSkin, useSystemMode } from '@satoramoto/zen';
 import { backend, isApp, type Dest, type Item, type Location, type Progress } from './backend';
 import { hms, outputBytes } from './engine/core.js';
 import { ThemeChooser } from './Themes';
 import { ConsoleView, Transport } from './Console';
 import { Console as Engine, loadMix, saveMix } from './audio/console';
+import { overview } from './engine/overview';
 
 const REPO = 'https://github.com/openflowfm/xlive';
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${(b / 1e6).toFixed(0)} MB`);
@@ -18,7 +19,7 @@ type Status =
   | { kind: 'error'; message: string }
   | { kind: 'note'; message: string };
 
-interface ItemState { sel: Set<number>; names: string[]; levels?: (number | null)[]; touched?: boolean }
+interface ItemState { sel: Set<number>; names: string[]; levels?: (number | null)[]; wave?: Float32Array[]; touched?: boolean }
 
 export function App() {
   const [items, setItems] = useState<Item[]>([]);
@@ -40,8 +41,12 @@ export function App() {
   const patch = useCallback((key: string, f: (s: ItemState) => ItemState) =>
     setState((all) => ({ ...all, [key]: f(all[key] ?? { sel: new Set(), names: [] }) })), []);
 
+  // Which session's waveforms are being read, so a switch stops the old read.
+  const reading = useRef<string | null>(null);
+  const waved = useRef(new Set<string>());
   const select = useCallback(async (it: Item) => {
     setCur(it);
+    reading.current = it.key;
     setStatus((s) => (s.kind === 'running' ? s : { kind: 'idle' }));
     setState((all) => all[it.key] ? all : {
       ...all, [it.key]: { sel: new Set(Array.from({ length: it.session.channels }, (_, i) => i)), names: it.names ?? [] },
@@ -50,6 +55,14 @@ export function App() {
       const levels = await backend.levels(it);
       patch(it.key, (s) => ({ ...s, levels, sel: s.touched ? s.sel : withSignal(levels) }));
     } catch (e) { console.warn(e); }
+    if (waved.current.has(it.key)) return;
+    waved.current.add(it.key);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    overview(it.session as any, backend.reader(it), {
+      stale: () => reading.current !== it.key,
+      onPart: (wave) => patch(it.key, (s) => ({ ...s, wave })),
+    }).then((wave) => { if (reading.current === it.key) patch(it.key, (s) => ({ ...s, wave })); else waved.current.delete(it.key); })
+      .catch((e) => { waved.current.delete(it.key); console.warn(e); });
   }, [patch]);
 
   useEffect(() => {
@@ -121,31 +134,58 @@ export function App() {
 
   const cancel = () => { backend.cancel(); if (!isApp) setStatus({ kind: 'note', message: 'Cancelled. Partial files were removed.' }); };
 
+  // The channel tiles' playhead: one CSS variable on the grid, moved every frame while playing.
+  const gridRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!engine || !s) return;
+    let raf = 0;
+    const tick = () => { gridRef.current?.style.setProperty('--xl-ph', String(engine.player.position() / (s.duration || 1))); raf = requestAnimationFrame(tick); };
+    tick();
+    return () => cancelAnimationFrame(raf);
+  }, [engine, s, view]);
+
   return (
     <div className="xl-page" data-app={isApp || undefined} data-view={view === 1 ? 'console' : undefined} style={desk ? { background: desk } : undefined}>
-      {/* One header: brand, open, the session, its transport, the view, settings. */}
+      {/* One tight header: brand, the session, the view, export, help, theme. */}
       <header className="xl-head" data-tauri-drag-region>
         <a className="xl-brand" href="./" aria-label="xlive[flow] home">
-          <img src="assets/icon.svg" alt="" width={22} height={22} />
-          <Text role="heading" weight="strong">xlive<span className="xl-flow">[flow]</span></Text>
+          <img src="assets/icon.svg" alt="" width={20} height={20} />
+          <Text role="label" weight="strong">xlive<span className="xl-flow">[flow]</span></Text>
         </a>
-        <Button label="Open Location" variant="secondary" disabled={!backend.canOpen || busy} onPress={open} tip="Open an SD card, a folder of recordings, or one recording's folder" />
         {cur && s ? (
+          <div className="xl-head-session" data-tauri-drag-region title={facts(cur)}>
+            <Text role="label" weight="strong" truncate>{title(s)}</Text>
+            <Text role="caption" tone="secondary" tabular truncate>{facts(cur)}</Text>
+          </div>
+        ) : null}
+        <span className="xl-head-fill" data-tauri-drag-region />
+        {cur && s && st && (
           <>
-            <div className="xl-head-session" data-tauri-drag-region title={facts(cur)}>
-              <Text role="label" weight="strong" truncate>{title(s)}</Text>
-              <Text role="caption" tone="secondary" tabular truncate>{facts(cur)}</Text>
-            </div>
-            <Transport engine={engine} markers={s.markers} duration={s.duration} />
             <Segmented label="View" items={['Channels', 'Console']} index={view} onChange={setView} />
+            <ExportMenu status={status} busy={busy}>
+              <Text role="caption" tone="secondary">Select channels</Text>
+              <Group name="Channels" label={false} direction="row" gap={1} align="center">
+                {(['All', 'None', 'With signal'] as const).map((l, i) => (
+                  <Button key={l} label={l} variant="quiet" disabled={busy}
+                    onPress={() => patch(cur.key, (x) => ({ ...x, touched: true,
+                      sel: i === 0 ? new Set(Array.from({ length: s.channels }, (_, c) => c)) : i === 1 ? new Set<number>() : withSignal(x.levels ?? []) }))} />
+                ))}
+              </Group>
+              <Segmented label="Bit depth" items={['24-bit', '32-bit']} index={bits === 24 ? 0 : 1} disabled={busy} onChange={(i) => setBits(i ? 32 : 24)} />
+              {isApp && <Segmented label="Save to" items={['Desktop', 'SD card', 'Choose…']} index={DESTS.indexOf(dest)} disabled={busy} onChange={(i) => setDest(DESTS[i])} />}
+              <div className="xl-status"><StatusLine status={status} n={n} need={need} free={free} /></div>
+              {busy ? <Button label="Cancel" onPress={cancel} />
+                : <Button label={isApp && dest !== 'custom' ? `Export ${n} stem${n === 1 ? '' : 's'}` : `Export ${n} stem${n === 1 ? '' : 's'}…`} variant="primary" strong
+                    disabled={!n || !backend.canExport(cur)} onPress={doExport} />}
+            </ExportMenu>
           </>
-        ) : <span className="xl-head-fill" data-tauri-drag-region />}
+        )}
         <Button label="?" size="icon" variant="quiet" name="How it works" tip="How it works" onPress={() => setSheet('how')} />
         <Button label="Theme" variant="quiet" popup="dialog" onPress={() => setSheet('settings')} />
         {!isApp && <Downloads />}
       </header>
 
-      {!isApp && (
+      {!isApp && !cur && (
         <div className="xl-intro">
           <Text as="h1" role="display" size="display">Your X-Live card, as DAW stems.</Text>
           <Text role="body" tone="secondary">Open a WING SD card, pick channels, get one WAV per channel. It runs right here: nothing is uploaded, and the card is never changed.</Text>
@@ -154,6 +194,7 @@ export function App() {
 
       <Surface layer="base" border className="xl-window">
         <nav className="xl-side" aria-label="Sessions">
+          <div className="xl-side-open"><Button label="Open Location" size="cell" variant="secondary" disabled={!backend.canOpen || busy} onPress={open} tip="Open an SD card, a folder of recordings, or one recording's folder" /></div>
           <Sidebar items={items} cur={cur} busy={busy} onSelect={select} />
           {!isApp && <Button label="Try a demo session" variant="quiet" disabled={busy} onPress={() => backend.demo()} />}
         </nav>
@@ -166,41 +207,23 @@ export function App() {
             {view === 1 && engine ? <ConsoleView engine={engine} live={live.length ? live : Array.from({ length: s.channels }, (_, c) => c)}
                 onChange={() => saveSoon(engine, s.id)}
                 onName={(c, v) => patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; return { ...x, names }; })} /> : (
-            <div className="xl-grid">
+            <div className="xl-grid" ref={gridRef}>
               {Array.from({ length: s.channels }, (_, c) => (
-                <Channel key={c} c={c} on={st.sel.has(c)} name={st.names[c] ?? ''} level={st.levels?.[c]} disabled={busy}
+                <Channel key={c} c={c} on={st.sel.has(c)} name={st.names[c] ?? ''} level={st.levels?.[c]} wave={st.wave?.[c]} disabled={busy}
+                  onSeek={engine ? (f) => engine.player.seek(f * s.duration) : undefined}
                   onToggle={(on) => patch(cur.key, (x) => { const sel = new Set(x.sel); if (on) sel.add(c); else sel.delete(c); return { ...x, sel, touched: true }; })}
                   onName={(v) => { if (engine) { engine.set(c, { name: v }); saveSoon(engine, s.id); } patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; const sel = new Set(x.sel); sel.add(c); return { ...x, names, sel, touched: true }; }); }} />
               ))}
             </div>
             )}
-            <div className="xl-bar">
-              {view === 0 && (
-                <Group name="Select" label={false} direction="row" gap={1} align="center">
-                  {(['All', 'None', 'With signal'] as const).map((l, i) => (
-                    <Button key={l} label={l} variant="quiet" disabled={busy}
-                      onPress={() => patch(cur.key, (x) => ({ ...x, touched: true,
-                        sel: i === 0 ? new Set(Array.from({ length: s.channels }, (_, c) => c)) : i === 1 ? new Set<number>() : withSignal(x.levels ?? []) }))} />
-                  ))}
-                </Group>
-              )}
-              <Segmented label="Bit depth" items={['24-bit', '32-bit']} index={bits === 24 ? 0 : 1} disabled={busy} onChange={(i) => setBits(i ? 32 : 24)} />
-              {isApp && <Segmented label="Save to" items={['Desktop', 'SD card', 'Choose…']} index={DESTS.indexOf(dest)} disabled={busy} onChange={(i) => setDest(DESTS[i])} />}
-              <div className="xl-status">
-                <StatusLine status={status} n={n} need={need} free={free} />
-              </div>
-              {busy ? <Button label="Cancel" onPress={cancel} />
-                : <Button label={isApp && dest !== 'custom' ? 'Export stems' : 'Export stems…'} variant="primary" strong
-                    disabled={!n || !backend.canExport(cur)} onPress={doExport} />}
-            </div>
           </section>
         )}
       </Surface>
 
-      {!isApp && (
+      {/* The footer is the transport and nothing else. */}
+      {cur && s && (
         <footer className="xl-foot">
-          <Text role="caption" tone="muted">Part of <a href="https://openflow.fm/">open[flow]</a>. Free and open source.</Text>
-          <Text role="caption" tone="muted">Works in Chrome, Edge, Arc and Opera on desktop. Not affiliated with Behringer.</Text>
+          <Transport engine={engine} markers={s.markers} duration={s.duration} />
         </footer>
       )}
 
@@ -211,6 +234,28 @@ export function App() {
       )}
       {sheet === 'how' && <How onClose={() => setSheet(null)} />}
     </div>
+  );
+}
+
+/** The export menu: a header button, the options in a panel under it. Shows progress while exporting. */
+function ExportMenu({ status, busy, children }: { status: Status; busy: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLSpanElement>(null);
+  // Open the panel when an export finishes or fails, so the result (and Show) is right there.
+  const kind = status.kind;
+  useEffect(() => { if (kind === 'done' || kind === 'error') setOpen(true); }, [kind]);
+  const p = status.kind === 'running' ? status.p : undefined;
+  const label = busy ? (p ? `Exporting ${((p.done / p.total) * 100).toFixed(0)}%` : 'Exporting…') : 'Export';
+  return (
+    <span ref={anchor} className="xl-export">
+      <Button label={label} symbol="caret" variant={busy ? 'secondary' : 'primary'} popup="menu" expanded={open} waiting={busy}
+        onPress={() => setOpen((o) => !o)} tip="Export stems: channels, bit depth, where they go" />
+      {open && (
+        <Popover anchor={anchor} label="Export" role="dialog" className="xl-export-panel" onDismiss={() => setOpen(false)}>
+          {children}
+        </Popover>
+      )}
+    </span>
   );
 }
 
@@ -290,11 +335,10 @@ function Sidebar({ items, cur, busy, onSelect }: { items: Item[]; cur: Item | nu
   );
 }
 
-function Channel({ c, on, name, level, disabled, onToggle, onName }: {
-  c: number; on: boolean; name: string; level: number | null | undefined; disabled: boolean;
-  onToggle(on: boolean): void; onName(v: string): void;
+function Channel({ c, on, name, level, wave, disabled, onSeek, onToggle, onName }: {
+  c: number; on: boolean; name: string; level: number | null | undefined; wave?: Float32Array; disabled: boolean;
+  onSeek?(fraction: number): void; onToggle(on: boolean): void; onName(v: string): void;
 }) {
-  const pct = level == null ? 0 : Math.max(2, Math.min(100, ((level + 80) / 80) * 100));
   const label = level === undefined ? '…' : level === null ? 'silent' : level < -120 ? '< -120' : `${level.toFixed(0)} dB`;
   return (
     <Surface layer={on ? 'raised' : 'ground'} border={on} className="xl-ch" data-on={on || undefined}>
@@ -303,12 +347,34 @@ function Channel({ c, on, name, level, disabled, onToggle, onName }: {
         <Text role="label" tone={on ? 'accent' : 'muted'} tabular className="xl-ch-n">{c + 1}</Text>
         <input className="xl-ch-name" value={name} placeholder={`Ch ${c + 1}`} spellCheck={false} disabled={disabled}
           aria-label={`Name for channel ${c + 1}`} onChange={(e) => onName(e.target.value)} />
+        <Text role="caption" tone="faint" tabular title="Peak, sampled across the recording" data-hot={level != null && level > -0.5 || undefined}>{label}</Text>
       </div>
-      <div className="xl-meter" title="Peak, sampled across the recording">
-        <span className="xl-meter-rail"><i style={{ width: `${pct}%` }} data-hot={level != null && level > -0.5 || undefined} /></span>
-        <Text role="caption" tone="faint" tabular>{label}</Text>
-      </div>
+      <Wave wave={wave} silent={level === null} hot={level != null && level > -0.5} onSeek={onSeek} label={`Channel ${c + 1} waveform`} />
     </Surface>
+  );
+}
+
+/**
+ * A channel's whole recording at a glance: one peak per column, mirrored about the centre, on a
+ * square-root scale so quiet sources still read without every loud one turning into a block. Click to move the playhead there.
+ */
+function Wave({ wave, silent, hot, onSeek, label }: { wave?: Float32Array; silent: boolean; hot: boolean; onSeek?(f: number): void; label: string }) {
+  const n = wave?.length ?? 0;
+  let d = '';
+  if (wave && n) {
+    const h = (v: number) => Math.max(0.004, Math.min(1, Math.sqrt(v)));
+    const top: string[] = [], bot: string[] = [];
+    for (let i = 0; i < n; i++) { const y = h(wave[i]); top.push(`${i} ${(1 - y).toFixed(3)}`, `${i + 1} ${(1 - y).toFixed(3)}`); bot.push(`${i + 1} ${(1 + y).toFixed(3)}`, `${i} ${(1 + y).toFixed(3)}`); }
+    d = `M${top.join('L')}L${bot.reverse().join('L')}Z`;
+  }
+  return (
+    <div className="xl-wave" data-silent={silent || undefined} data-hot={hot || undefined} role="img" aria-label={label}
+      onPointerDown={onSeek ? (e) => { const r = e.currentTarget.getBoundingClientRect(); onSeek(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))); } : undefined}>
+      {d ? (
+        <svg viewBox={`0 0 ${n} 2`} preserveAspectRatio="none" aria-hidden="true"><path d={d} /></svg>
+      ) : <span className="xl-wave-wait" />}
+      <i className="xl-wave-ph" />
+    </div>
   );
 }
 
@@ -375,6 +441,7 @@ function How({ onClose }: { onClose(): void }) {
         <Text role="caption" tone="secondary">
           The card is only ever read. Stems go into a new “X-Live Stems” folder and nothing is overwritten. 24-bit stems are a quarter smaller and keep the full 24-bit resolution of the console’s inputs; choose 32-bit for a bit-for-bit copy of what X-Live wrote.
         </Text>
+        {!isApp && <Text role="caption" tone="muted">Part of <a href="https://openflow.fm/">open[flow]</a>. Free and open source. Works in Chrome, Edge, Arc and Opera on desktop. Not affiliated with Behringer.</Text>}
       </Stack>
     </Modal>
   );
