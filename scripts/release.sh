@@ -8,7 +8,8 @@
 # It sets the version in tauri.conf.json and Cargo.toml, commits on main, tags vX.Y.Z and pushes.
 # The tag runs .github/workflows/release.yml (signed, notarised, update bundles, latest.json) and
 # opens a draft; this script waits for that run and publishes the draft, which makes it GitHub's
-# latest release: installed apps then see "Update to X.Y.Z" in their header.
+# latest release: installed apps then see "Update to X.Y.Z" in their header, and openflow.fm/xlive/
+# is rebuilt from it.
 # Needs a clean main in sync with origin, gh logged in, and node.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -62,3 +63,7 @@ gh run watch "$run" -R "$REPO" --exit-status >/dev/null || { echo "The release b
 gh release edit "$tag" -R "$REPO" --draft=false --latest
 echo "Published $tag: https://github.com/$REPO/releases/tag/$tag"
 echo "Installed apps will offer the update next time they start."
+# openflow.fm/xlive/ serves the latest published release: redeploy the site so it matches.
+gh api -X POST repos/openflowfm/web/dispatches -f event_type=xlive-release >/dev/null \
+  && echo "Redeploying openflow.fm/xlive/ with $tag." \
+  || echo "Couldn't start the openflow.fm deploy: run its Pages workflow by hand." >&2
