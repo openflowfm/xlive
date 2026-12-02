@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
 #[derive(Default)]
 struct AppState {
@@ -24,8 +24,20 @@ struct AppState {
 
 type Failed = HashMap<String, String>;
 
+/// Run `f` on the main thread: there already (a plain command), or handed over and waited for.
+fn on_main<T: Send + 'static>(app: &tauri::AppHandle, f: impl FnOnce(&tauri::AppHandle) -> T + Send + 'static) -> Result<T, String> {
+    #[cfg(target_os = "macos")]
+    if objc2::MainThreadMarker::new().is_some() { return Ok(f(app)); }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let a = app.clone();
+    app.run_on_main_thread(move || { let _ = tx.send(f(&a)); }).map_err(|e| e.to_string())?;
+    rx.recv().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
-fn mixer_open(token: String, path: String, live: Vec<usize>, mix: mixer::Snapshot, state: State<'_, AppState>) -> Result<Failed, String> {
+fn mixer_open(app: tauri::AppHandle, token: String, path: String, live: Vec<usize>, mix: mixer::Snapshot) -> Result<Failed, String> {
+    on_main(&app, move |app| {
+    let state = app.state::<AppState>();
     let s = state.sessions.lock().unwrap().get(&path).cloned().ok_or("unknown session; rescan")?;
     let mut slot = state.console.lock().unwrap();
     if let Some((_, mut old)) = slot.take() { old.close(); }
@@ -33,6 +45,7 @@ fn mixer_open(token: String, path: String, live: Vec<usize>, mix: mixer::Snapsho
     let failed = e.apply(mix);
     *slot = Some((token, e));
     Ok(failed)
+    })?
 }
 
 /// Run `f` on the open console, if it's the one `token` opened (a late call from a console the
@@ -43,11 +56,16 @@ fn with_console<T>(token: &str, state: &State<'_, AppState>, f: impl FnOnce(&mut
 }
 
 #[tauri::command]
-fn mixer_apply(token: String, mix: mixer::Snapshot, state: State<'_, AppState>) -> Result<Failed, String> { with_console(&token, &state, |e| Ok(e.apply(mix))) }
+fn mixer_apply(app: tauri::AppHandle, token: String, mix: mixer::Snapshot) -> Result<Failed, String> {
+    on_main(&app, move |app| with_console(&token, &app.state::<AppState>(), |e| Ok(e.apply(mix))))?
+}
 #[tauri::command]
-fn mixer_close(token: String, state: State<'_, AppState>) {
-    let mut slot = state.console.lock().unwrap();
-    if slot.as_ref().map(|(t, _)| *t == token).unwrap_or(false) { if let Some((_, mut e)) = slot.take() { e.close(); } }
+fn mixer_close(app: tauri::AppHandle, token: String) -> Result<(), String> {
+    on_main(&app, move |app| {
+        let state = app.state::<AppState>();
+        let mut slot = state.console.lock().unwrap();
+        if slot.as_ref().map(|(t, _)| *t == token).unwrap_or(false) { if let Some((_, mut e)) = slot.take() { e.close(); } }
+    })
 }
 #[tauri::command]
 fn mixer_play(token: String, from: f64, state: State<'_, AppState>) -> Result<(), String> { with_console(&token, &state, |e| e.play(from)) }
@@ -60,7 +78,9 @@ fn mixer_status(token: String, state: State<'_, AppState>) -> Result<mixer::play
 #[tauri::command]
 fn mixer_states(token: String, state: State<'_, AppState>) -> Result<HashMap<String, String>, String> { with_console(&token, &state, |e| Ok(e.states())) }
 #[tauri::command]
-fn plugin_editor(token: String, id: String, state: State<'_, AppState>) -> Result<(), String> { with_console(&token, &state, |e| e.open_editor(&id)) }
+fn plugin_editor(app: tauri::AppHandle, token: String, id: String) -> Result<(), String> {
+    on_main(&app, move |app| with_console(&token, &app.state::<AppState>(), |e| e.open_editor(&id)))?
+}
 
 /// The mix as it stands, rendered offline to a 32-bit float WAV (never to a device).
 #[tauri::command]
