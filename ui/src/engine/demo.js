@@ -24,17 +24,18 @@ function voice(c, t) {
     case 1: return beat % 2 === 1 ? noise(t) * env(18) * 0.25 + Math.sin(2 * Math.PI * 190 * sec) * env(30) * 0.15 : 0; // snare
     case 2: { const e = (t % (BEAT / 2)) / SR; return noise(t + 7) * Math.exp(-e * 60) * 0.08; } // hats
     case 3: case 4: return 0; // toms rest
-    case 5: case 6: return noise(t + c) * 0.01; // overheads: air
+    case 5: case 6: return (noise(t) * 0.009 + noise(t + c) * 0.003) * (c === 6 ? 0.85 : 1); // overheads: one room of air, a little apart
     case 7: return Math.sin(2 * Math.PI * hz(chord[0] - 24) * sec) * 0.3 * (0.6 + 0.4 * env(3)); // bass
     case 8: case 9: case 10: case 11: { // keys: a soft triad, one voice per channel pair
-      const m = chord[c % 3] + (c >= 10 ? 12 : 0);
-      return (Math.sin(2 * Math.PI * hz(m) * sec) + 0.3 * Math.sin(4 * Math.PI * hz(m) * sec)) * 0.06;
+      // 8 and 9 each play a voice; Keys L/R (10, 11) are one stereo pad, R a touch quieter.
+      const m = c >= 10 ? chord[1] + 12 : chord[c % 3];
+      return (Math.sin(2 * Math.PI * hz(m) * sec) + 0.3 * Math.sin(4 * Math.PI * hz(m) * sec)) * 0.06 * (c === 11 ? 0.85 : 1);
     }
     case 12: { // lead: a slow melody with vibrato
       const step = Math.floor(sec * 2) % 8, m = chord[step % 3] + 12 + (step > 4 ? 2 : 0);
       return Math.sin(2 * Math.PI * hz(m) * sec + 0.004 * Math.sin(2 * Math.PI * 5 * sec) * hz(m)) * 0.12 * Math.min(1, ((t % (SR / 2)) / SR) * 20);
     }
-    case 13: case 14: return voice(12, t) * 0.5 * (c === 13 ? 1 : 0.7); // doubles
+    case 13: case 14: return voice(12, Math.max(0, t - (c - 12) * 1900)) * 0.5 * (c === 13 ? 1 : 0.7); // doubles, each a little late
     case 15: return noise(t + 99) * 0.004; // room
     default: return 0;
   }

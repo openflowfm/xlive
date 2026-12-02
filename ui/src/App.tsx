@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Button, Checkbox, Group, Modal, Popover, Segmented, Sheet, Stack, StatusDot, Surface, Text, resolveSkin, useSkin, useSystemMode } from '@satoramoto/zen';
 import { backend, isApp, type Dest, type Item, type Location, type Progress } from './backend';
 import { hms, outputBytes } from './engine/core.js';
 import { ThemeChooser } from './Themes';
 import { ConsoleView, Transport } from './Console';
 import { Console as Engine, loadMix, saveMix } from './audio/console';
-import { overview } from './engine/overview';
+import { overview, stereoHints } from './engine/overview';
 
 const REPO = 'https://github.com/openflowfm/xlive';
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${(b / 1e6).toFixed(0)} MB`);
@@ -19,7 +19,7 @@ type Status =
   | { kind: 'error'; message: string }
   | { kind: 'note'; message: string };
 
-interface ItemState { sel: Set<number>; names: string[]; levels?: (number | null)[]; wave?: Float32Array[]; touched?: boolean }
+interface ItemState { sel: Set<number>; names: string[]; levels?: (number | null)[]; wave?: Float32Array[]; pair?: number[]; links?: Set<number>; touched?: boolean }
 
 export function App() {
   const [items, setItems] = useState<Item[]>([]);
@@ -31,6 +31,7 @@ export function App() {
   const [sheet, setSheet] = useState<'settings' | 'how' | null>(null);
   const busy = status.kind === 'running';
   const [view, setView] = useState(0); // 0: Channels (export), 1: Console (mix)
+  const [show, setShow] = useState(0); // Channels filter: 0 all, 1 with signal, 2 silent
   const [engine, setEngine] = useState<Engine | null>(null);
   // In a browser the page stands in for the desktop the app's frosted window floats over:
   // the worn pack's own stand-in desktop, so glass packs have something to frost.
@@ -49,7 +50,7 @@ export function App() {
     reading.current = it.key;
     setStatus((s) => (s.kind === 'running' ? s : { kind: 'idle' }));
     setState((all) => all[it.key] ? all : {
-      ...all, [it.key]: { sel: new Set(Array.from({ length: it.session.channels }, (_, i) => i)), names: it.names ?? [] },
+      ...all, [it.key]: { sel: new Set(Array.from({ length: it.session.channels }, (_, i) => i)), names: it.names ?? [], links: loadLinks(it.session.id) },
     });
     try {
       const levels = await backend.levels(it);
@@ -60,8 +61,8 @@ export function App() {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     overview(it.session as any, backend.reader(it), {
       stale: () => reading.current !== it.key,
-      onPart: (wave) => patch(it.key, (s) => ({ ...s, wave })),
-    }).then((wave) => { if (reading.current === it.key) patch(it.key, (s) => ({ ...s, wave })); else waved.current.delete(it.key); })
+      onPart: (o) => patch(it.key, (s) => ({ ...s, wave: o.wave, pair: o.pair })),
+    }).then((o) => { if (reading.current === it.key) patch(it.key, (s) => ({ ...s, wave: o.wave, pair: o.pair })); else waved.current.delete(it.key); })
       .catch((e) => { waved.current.delete(it.key); console.warn(e); });
   }, [patch]);
 
@@ -146,22 +147,31 @@ export function App() {
 
   return (
     <div className="xl-page" data-app={isApp || undefined} data-view={view === 1 ? 'console' : undefined} style={desk ? { background: desk } : undefined}>
-      {/* One tight header: brand, the session, the view, export, help, theme. */}
+      {/* A control bar after Ableton's: small clusters in sunken wells, readouts in a mono face,
+          thin rules between groups, so it holds a lot and still reads calm. */}
       <header className="xl-head" data-tauri-drag-region>
         <a className="xl-brand" href="./" aria-label="xlive[flow] home">
-          <img src="assets/icon.svg" alt="" width={20} height={20} />
-          <Text role="label" weight="strong">xlive<span className="xl-flow">[flow]</span></Text>
+          <img src="assets/icon.svg" alt="" width={16} height={16} />
+          <span className="xl-brand-word">xlive<span className="xl-flow">[flow]</span></span>
         </a>
         {cur && s ? (
-          <div className="xl-head-session" data-tauri-drag-region title={facts(cur)}>
-            <Text role="label" weight="strong" truncate>{title(s)}</Text>
-            <Text role="caption" tone="secondary" tabular truncate>{facts(cur)}</Text>
-          </div>
+          <>
+            <i className="xl-rule" />
+            <div className="xl-cluster xl-head-session" data-tauri-drag-region title={facts(cur)}>
+              <span className="xl-head-title">{title(s)}</span>
+              <span className="xl-lcd" title="Length">{hms(s.duration)}</span>
+              <span className="xl-lcd" title="Channels">{s.channels} ch</span>
+              <span className="xl-lcd" title="Sample rate">{s.sampleRate / 1000}k</span>
+              <span className="xl-lcd xl-lcd-wide" title="Size on the card">{gb(s.inputBytes)}</span>
+              {s.markers.length > 0 && <span className="xl-lcd xl-lcd-wide" title="Markers">{s.markers.length} mk</span>}
+            </div>
+          </>
         ) : null}
         <span className="xl-head-fill" data-tauri-drag-region />
         {cur && s && st && (
           <>
             <Segmented label="View" items={['Channels', 'Console']} index={view} onChange={setView} />
+            <i className="xl-rule" />
             <ExportMenu status={status} busy={busy}>
               <Text role="caption" tone="secondary">Select channels</Text>
               <Group name="Channels" label={false} direction="row" gap={1} align="center">
@@ -180,6 +190,7 @@ export function App() {
             </ExportMenu>
           </>
         )}
+        <i className="xl-rule" />
         <Button label="?" size="icon" variant="quiet" name="How it works" tip="How it works" onPress={() => setSheet('how')} />
         <Button label="Theme" variant="quiet" popup="dialog" onPress={() => setSheet('settings')} />
         {!isApp && <Downloads />}
@@ -207,14 +218,11 @@ export function App() {
             {view === 1 && engine ? <ConsoleView engine={engine} live={live.length ? live : Array.from({ length: s.channels }, (_, c) => c)}
                 onChange={() => saveSoon(engine, s.id)}
                 onName={(c, v) => patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; return { ...x, names }; })} /> : (
-            <div className="xl-grid" ref={gridRef}>
-              {Array.from({ length: s.channels }, (_, c) => (
-                <Channel key={c} c={c} on={st.sel.has(c)} name={st.names[c] ?? ''} level={st.levels?.[c]} wave={st.wave?.[c]} disabled={busy}
-                  onSeek={engine ? (f) => engine.player.seek(f * s.duration) : undefined}
-                  onToggle={(on) => patch(cur.key, (x) => { const sel = new Set(x.sel); if (on) sel.add(c); else sel.delete(c); return { ...x, sel, touched: true }; })}
-                  onName={(v) => { if (engine) { engine.set(c, { name: v }); saveSoon(engine, s.id); } patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; const sel = new Set(x.sel); sel.add(c); return { ...x, names, sel, touched: true }; }); }} />
-              ))}
-            </div>
+            <Channels st={st} channels={s.channels} show={show} onShow={setShow} busy={busy} gridRef={gridRef}
+              onSeek={engine ? (f) => engine.player.seek(f * s.duration) : undefined}
+              onToggle={(cs, on) => patch(cur.key, (x) => { const sel = new Set(x.sel); for (const c of cs) { if (on) sel.add(c); else sel.delete(c); } return { ...x, sel, touched: true }; })}
+              onLinks={(links) => { saveLinks(s.id, links); patch(cur.key, (x) => ({ ...x, links })); }}
+              onName={(c, v) => { if (engine) { engine.set(c, { name: v }); saveSoon(engine, s.id); } patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; const sel = new Set(x.sel); sel.add(c); return { ...x, names, sel, touched: true }; }); }} />
             )}
           </section>
         )}
@@ -335,21 +343,97 @@ function Sidebar({ items, cur, busy, onSelect }: { items: Item[]; cur: Item | nu
   );
 }
 
-function Channel({ c, on, name, level, wave, disabled, onSeek, onToggle, onName }: {
-  c: number; on: boolean; name: string; level: number | null | undefined; wave?: Float32Array; disabled: boolean;
-  onSeek?(fraction: number): void; onToggle(on: boolean): void; onName(v: string): void;
+const hasSignal = (v: number | null | undefined) => v != null && v > -90;
+
+/** Stereo links kept per recording in local storage (never on the card): the left channel of each pair. */
+function loadLinks(id: string): Set<number> {
+  try { return new Set(JSON.parse(localStorage.getItem(`xlive.links.${id}`) || '[]')); } catch { return new Set(); }
+}
+function saveLinks(id: string, links: Set<number>) {
+  try { localStorage.setItem(`xlive.links.${id}`, JSON.stringify([...links].sort((a, b) => a - b))); } catch { /* not kept */ }
+}
+
+/**
+ * The Channels view: a filter (all, with signal, silent), likely stereo pairs offered for linking,
+ * and a tile per channel, or per linked pair.
+ */
+function Channels({ st, channels, show, onShow, busy, gridRef, onSeek, onToggle, onLinks, onName }: {
+  st: ItemState; channels: number; show: number; onShow(i: number): void; busy: boolean; gridRef: RefObject<HTMLDivElement | null>;
+  onSeek?(f: number): void; onToggle(cs: number[], on: boolean): void; onLinks(l: Set<number>): void; onName(c: number, v: string): void;
 }) {
-  const label = level === undefined ? '…' : level === null ? 'silent' : level < -120 ? '< -120' : `${level.toFixed(0)} dB`;
+  const links = st.links ?? new Set<number>();
+  const lv = st.levels ?? [];
+  const inLink = (c: number) => links.has(c) || links.has(c - 1);
+  const hints = st.pair && st.levels ? stereoHints(st.pair, lv, st.names).filter((h) => !inLink(h.left) && !inLink(h.left + 1)) : [];
+  const hintAt = new Map(hints.map((h) => [h.left, h]));
+  const units: number[][] = [];
+  for (let c = 0; c < channels; c++) { if (links.has(c) && c + 1 < channels) { units.push([c, c + 1]); c++; } else units.push([c]); }
+  const live = units.filter((u) => u.some((c) => hasSignal(lv[c])));
+  const shown = show === 1 ? live : show === 2 ? units.filter((u) => !live.includes(u)) : units;
+  const link = (c: number) => { const l = new Set(links); l.add(c); onLinks(l); };
+  const unlink = (c: number) => { const l = new Set(links); l.delete(c); onLinks(l); };
   return (
-    <Surface layer={on ? 'raised' : 'ground'} border={on} className="xl-ch" data-on={on || undefined}>
-      <div className="xl-ch-top">
-        <Checkbox checked={on} disabled={disabled} onChange={onToggle} aria-label={`Export channel ${c + 1}`} size="small" />
-        <Text role="label" tone={on ? 'accent' : 'muted'} tabular className="xl-ch-n">{c + 1}</Text>
-        <input className="xl-ch-name" value={name} placeholder={`Ch ${c + 1}`} spellCheck={false} disabled={disabled}
-          aria-label={`Name for channel ${c + 1}`} onChange={(e) => onName(e.target.value)} />
-        <Text role="caption" tone="faint" tabular title="Peak, sampled across the recording" data-hot={level != null && level > -0.5 || undefined}>{label}</Text>
+    <>
+      <div className="xl-chbar">
+        <Segmented label="Show" items={[`All ${units.length}`, `With signal ${live.length}`, `Silent ${units.length - live.length}`]} index={show} onChange={onShow} />
+        <span className="xl-chbar-fill" />
+        {hints.length > 0 && (
+          <>
+            <Text role="caption" tone="secondary" truncate>
+              {hints.length} likely stereo pair{hints.length > 1 ? 's' : ''}: {hints.map((h) => `${h.left + 1}–${h.left + 2}`).join(', ')}
+            </Text>
+            <Button label={hints.length > 1 ? 'Link all' : 'Link'} variant="secondary" disabled={busy}
+              onPress={() => { const l = new Set(links); hints.forEach((h) => l.add(h.left)); onLinks(l); }}
+              tip="Show each pair as one stereo tile, selected together" />
+          </>
+        )}
       </div>
-      <Wave wave={wave} silent={level === null} hot={level != null && level > -0.5} onSeek={onSeek} label={`Channel ${c + 1} waveform`} />
+      <div className="xl-grid" ref={gridRef}>
+        {shown.map((u) => {
+          const hint = u.length === 1 ? hintAt.get(u[0]) : undefined;
+          return (
+            <Tile key={u[0]} chans={u} st={st} disabled={busy} onSeek={onSeek} onToggle={(on) => onToggle(u, on)} onName={onName}
+              hint={hint && { label: `Link ${hint.left + 1}–${hint.left + 2}`, why: hint.why, press: () => link(hint.left) }}
+              onUnlink={u.length === 2 ? () => unlink(u[0]) : undefined} />
+          );
+        })}
+        {!shown.length && <Text role="caption" tone="muted">{show === 1 ? 'No channel has signal.' : 'Every channel has signal.'}</Text>}
+      </div>
+    </>
+  );
+}
+
+const levelLabel = (level: number | null | undefined) => level === undefined ? '…' : level === null ? 'silent' : level < -120 ? '< -120' : `${level.toFixed(0)} dB`;
+
+/** One channel, or a linked stereo pair (both waveforms stacked, selected together). */
+function Tile({ chans, st, disabled, hint, onSeek, onToggle, onName, onUnlink }: {
+  chans: number[]; st: ItemState; disabled: boolean; hint?: { label: string; why: string; press(): void };
+  onSeek?(f: number): void; onToggle(on: boolean): void; onName(c: number, v: string): void; onUnlink?(): void;
+}) {
+  const on = chans.every((c) => st.sel.has(c));
+  const pair = chans.length === 2;
+  const nums = pair ? `${chans[0] + 1}–${chans[1] + 1}` : `${chans[0] + 1}`;
+  return (
+    <Surface layer={on ? 'raised' : 'ground'} border={on} className="xl-ch" data-on={on || undefined} data-pair={pair || undefined}>
+      <div className="xl-ch-top">
+        <Checkbox checked={on} disabled={disabled} onChange={onToggle} aria-label={`Export channel ${nums}`} size="small" />
+        <Text role="label" tone={on ? 'accent' : 'muted'} tabular className="xl-ch-n">{nums}</Text>
+        {chans.map((c) => (
+          <input key={c} className="xl-ch-name" value={st.names[c] ?? ''} placeholder={pair ? (c === chans[0] ? 'L' : 'R') : `Ch ${c + 1}`} spellCheck={false} disabled={disabled}
+            aria-label={`Name for channel ${c + 1}`} onChange={(e) => onName(c, e.target.value)} />
+        ))}
+        {pair && <Text role="caption" tone="secondary">Stereo</Text>}
+        {hint && <Button label={hint.label} variant="quiet" disabled={disabled} onPress={hint.press} tip={`Likely a stereo pair (${hint.why})`} />}
+        {onUnlink && <Button label="Unlink" variant="quiet" disabled={disabled} onPress={onUnlink} />}
+        {!pair && <Text role="caption" tone="faint" tabular title="Peak, sampled across the recording" data-hot={(st.levels?.[chans[0]] ?? -999) > -0.5 || undefined}>{levelLabel(st.levels?.[chans[0]])}</Text>}
+      </div>
+      <div className="xl-ch-waves">
+        {chans.map((c) => {
+          const level = st.levels?.[c];
+          return <Wave key={c} wave={st.wave?.[c]} silent={level === null} hot={level != null && level > -0.5} onSeek={onSeek}
+            label={`Channel ${c + 1} waveform`} tag={pair ? `${c === chans[0] ? 'L' : 'R'} · ${levelLabel(level)}` : undefined} />;
+        })}
+      </div>
     </Surface>
   );
 }
@@ -358,7 +442,7 @@ function Channel({ c, on, name, level, wave, disabled, onSeek, onToggle, onName 
  * A channel's whole recording at a glance: one peak per column, mirrored about the centre, on a
  * square-root scale so quiet sources still read without every loud one turning into a block. Click to move the playhead there.
  */
-function Wave({ wave, silent, hot, onSeek, label }: { wave?: Float32Array; silent: boolean; hot: boolean; onSeek?(f: number): void; label: string }) {
+function Wave({ wave, silent, hot, onSeek, label, tag }: { wave?: Float32Array; silent: boolean; hot: boolean; onSeek?(f: number): void; label: string; tag?: string }) {
   const n = wave?.length ?? 0;
   let d = '';
   if (wave && n) {
@@ -374,6 +458,7 @@ function Wave({ wave, silent, hot, onSeek, label }: { wave?: Float32Array; silen
         <svg viewBox={`0 0 ${n} 2`} preserveAspectRatio="none" aria-hidden="true"><path d={d} /></svg>
       ) : <span className="xl-wave-wait" />}
       <i className="xl-wave-ph" />
+      {tag && <span className="xl-wave-tag">{tag}</span>}
     </div>
   );
 }
