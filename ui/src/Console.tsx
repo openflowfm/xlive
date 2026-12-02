@@ -680,7 +680,7 @@ export function ConsoleView({ engine, live, onChange, onName, stems, onStem, hid
   }
 
   // Layout: the split between knobs and faders (drag the line), and how wide a track is.
-  const lower = useStored('xlive.console.lower', 250);
+  const lower = useStored('xlive.console.lower', 190);
   const track = useStored('xlive.console.track', 80);
   const consoleRef = useRef<HTMLDivElement>(null);
   const dragSplit = (e: React.PointerEvent) => {
@@ -725,7 +725,7 @@ export function ConsoleView({ engine, live, onChange, onName, stems, onStem, hid
         <div className="xl-split" role="separator" aria-orientation="horizontal" aria-label="Knobs and faders: drag to resize" tabIndex={0}
           aria-valuenow={lower.value} aria-valuemin={150} onPointerDown={dragSplit}
           onKeyDown={(e) => { if (e.key === 'ArrowUp') lower.set(lower.value + 10); if (e.key === 'ArrowDown') lower.set(Math.max(150, lower.value - 10)); }}
-          onDoubleClick={() => lower.set(250)} title="Drag for more knobs or more fader (double-click resets)" />
+          onDoubleClick={() => lower.set(190)} title="Drag for more knobs or more fader (double-click resets)" />
       </div>
     </div>
   );
