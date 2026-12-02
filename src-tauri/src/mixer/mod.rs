@@ -42,11 +42,15 @@ pub struct InsertState {
 #[serde(rename_all = "camelCase", default)]
 pub struct StripState {
     pub trim: f64, pub comp: f64, pub high: f64, pub mid: f64, pub low: f64, pub filter: f64,
-    pub pan: f64, pub sends: Vec<f64>, pub fader: f64, pub mute: bool, pub solo: bool,
+    /// Pan on a mono strip; balance on a linked stereo pair (-100 keeps only L, +100 only R).
+    pub pan: f64,
+    /// A linked pair's stereo width, 0 (mono) to 200; 100 leaves it as recorded.
+    pub width: f64,
+    pub sends: Vec<f64>, pub fader: f64, pub mute: bool, pub solo: bool,
     pub inserts: Vec<InsertState>,
 }
 impl Default for StripState {
-    fn default() -> Self { StripState { trim: 0.0, comp: 0.0, high: 0.0, mid: 0.0, low: 0.0, filter: 0.0, pan: 0.0, sends: vec![], fader: 100.0, mute: false, solo: false, inserts: vec![] } }
+    fn default() -> Self { StripState { trim: 0.0, comp: 0.0, high: 0.0, mid: 0.0, low: 0.0, filter: 0.0, pan: 0.0, width: 100.0, sends: vec![], fader: 100.0, mute: false, solo: false, inserts: vec![] } }
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -67,7 +71,11 @@ pub struct GroupState { pub id: String, pub name: String, pub hue: u32, pub memb
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase", default)]
-pub struct Snapshot { pub strips: Vec<StripState>, pub returns: Vec<ReturnState>, pub groups: Vec<GroupState>, pub master: MasterState }
+pub struct Snapshot {
+    pub strips: Vec<StripState>, pub returns: Vec<ReturnState>, pub groups: Vec<GroupState>, pub master: MasterState,
+    /// Stereo pairs linked in the Channels view, [L, R]: one strip (L's settings) runs both.
+    pub links: Vec<[usize; 2]>,
+}
 
 /// Fader position to gain: 100 is unity, 127 about +6 dB, 0 silence (mix[flow]'s cubic taper).
 pub fn fader_gain(v: f64) -> f32 { ((v.max(0.0) / 100.0).powi(3)) as f32 }
@@ -155,17 +163,31 @@ impl Meters {
 struct Strip {
     trim: Ramp, comp: Compressor, comp_on: bool, makeup: Ramp, eq: Isolator,
     hp: Biquad, lp: Biquad, filter_on: bool,
+    /// The right side's EQ and filters when this strip runs a linked pair (same settings as L's).
+    eq_r: Isolator, hp_r: Biquad, lp_r: Biquad,
     inserts: Vec<Insert>,
-    fader: Ramp, mute: Ramp, pan: Ramp, sends: Vec<Ramp>,
+    fader: Ramp, mute: Ramp, pan: Ramp, width: Ramp, sends: Vec<Ramp>,
     l: Vec<f32>, r: Vec<f32>,
 }
+
+/// Gain both sides of a pair by one ramp, so they can never drift apart.
+fn ramp2(g: &mut Ramp, l: &mut [f32], r: &mut [f32]) {
+    let n = l.len();
+    if g.cur == g.target && g.cur == 1.0 { return; }
+    for k in 0..n { let v = g.at(k, n); l[k] *= v; r[k] *= v; }
+    g.settle();
+}
+
+/// A linked pair's balance: the far side fades out, the near side stays at unity (-1 keeps only L).
+pub fn balance(p: f32) -> (f32, f32) { let p = p.clamp(-1.0, 1.0); (if p > 0.0 { 1.0 - p } else { 1.0 }, if p < 0.0 { 1.0 + p } else { 1.0 }) }
 
 impl Strip {
     fn new(sr: f64) -> Self {
         Strip {
             trim: Ramp::new(1.0), comp: Compressor::new(sr, 0.0, 6.0, 1.0, 0.005, 0.15), comp_on: false, makeup: Ramp::new(1.0),
             eq: Isolator::new(sr), hp: Biquad::new(Kind::Highpass, 10.0, 0.0, sr), lp: Biquad::new(Kind::Lowpass, sr / 2.0, 0.0, sr), filter_on: false,
-            inserts: vec![], fader: Ramp::new(1.0), mute: Ramp::new(1.0), pan: Ramp::new(0.0), sends: vec![],
+            eq_r: Isolator::new(sr), hp_r: Biquad::new(Kind::Highpass, 10.0, 0.0, sr), lp_r: Biquad::new(Kind::Lowpass, sr / 2.0, 0.0, sr),
+            inserts: vec![], fader: Ramp::new(1.0), mute: Ramp::new(1.0), pan: Ramp::new(0.0), width: Ramp::new(1.0), sends: vec![],
             l: vec![0.0; MAX_BLOCK], r: vec![0.0; MAX_BLOCK],
         }
     }
@@ -177,16 +199,19 @@ impl Strip {
         self.comp.threshold = -k * 36.0; self.comp.ratio = 1.0 + k * 7.0; self.comp_on = k > 0.0;
         self.makeup.set(db_gain(k * 14.0) as f32);
         self.eq.set(st.low, st.mid, st.high);
+        self.eq_r.set(st.low, st.mid, st.high);
         self.filter_on = st.filter != 0.0;
-        self.hp.set(if st.filter > 0.0 { 20.0 * 1000f64.powf(st.filter / 100.0) } else { 10.0 });
-        self.lp.set(if st.filter < 0.0 { 20000.0 * (40.0f64 / 20000.0).powf(-st.filter / 100.0) } else { sr / 2.0 });
+        let hp = if st.filter > 0.0 { 20.0 * 1000f64.powf(st.filter / 100.0) } else { 10.0 };
+        let lp = if st.filter < 0.0 { 20000.0 * (40.0f64 / 20000.0).powf(-st.filter / 100.0) } else { sr / 2.0 };
+        self.hp.set(hp); self.lp.set(lp); self.hp_r.set(hp); self.lp_r.set(lp);
+        self.width.set((st.width / 100.0).clamp(0.0, 2.0) as f32);
         self.fader.set(fader_gain(st.fader));
         self.pan.set((st.pan / 100.0) as f32);
         self.sends.resize(nret, Ramp::new(0.0));
         for (r, g) in self.sends.iter_mut().enumerate() { let v = st.sends.get(r).copied().unwrap_or(0.0) / 100.0; g.set((v * v) as f32); }
     }
     fn settle(&mut self) {
-        for r in [&mut self.trim, &mut self.makeup, &mut self.fader, &mut self.mute, &mut self.pan].into_iter().chain(self.sends.iter_mut()).chain(self.eq.gains.iter_mut()) { r.settle(); }
+        for r in [&mut self.trim, &mut self.makeup, &mut self.fader, &mut self.mute, &mut self.pan, &mut self.width].into_iter().chain(self.sends.iter_mut()).chain(self.eq.gains.iter_mut()).chain(self.eq_r.gains.iter_mut()) { r.settle(); }
     }
 }
 
@@ -199,6 +224,11 @@ pub struct Mixer {
     pub sr: f64,
     /// Channels read from the source (the ones with signal), in the order `process` gets them.
     pub live: Vec<usize>,
+    /// Where each channel sits in `live` (usize::MAX when it isn't read).
+    slot: Vec<usize>,
+    /// A linked pair's R channel, by its L; and the R channels, which have no strip of their own.
+    partner: Vec<Option<usize>>,
+    hidden: Vec<bool>,
     strips: Vec<Strip>,
     returns: Vec<Return>,
     groups: Vec<Group>,
@@ -214,8 +244,10 @@ pub struct Mixer {
 impl Mixer {
     pub fn new(sr: f64, channels: usize, live: Vec<usize>) -> Self {
         let strips = (0..channels).map(|_| Strip::new(sr)).collect();
+        let mut slot = vec![usize::MAX; channels];
+        for (i, &c) in live.iter().enumerate() { if c < channels { slot[c] = i; } }
         Mixer {
-            sr, live, strips, returns: vec![], groups: vec![], route: vec![None; channels], master: Ramp::new(1.0),
+            sr, live, slot, partner: vec![None; channels], hidden: vec![false; channels], strips, returns: vec![], groups: vec![], route: vec![None; channels], master: Ramp::new(1.0),
             // A brick-wall-ish safety net: summing 32 channels at unity clips easily.
             limiter: Limiter::new(sr, -1.0, 6.0, 0.12),
             meters: Arc::new(Meters::new(channels)),
@@ -251,7 +283,17 @@ impl Mixer {
         for (g, gs) in snap.groups.iter().take(ng).enumerate() { for &c in &gs.members { if let Some(r) = self.route.get_mut(c) { if r.is_none() { *r = Some(g); } } } }
         // Solo: a soloed group sounds with all its members; a soloed member keeps its group open.
         let group_solo = |g: usize| snap.groups[g].bus.solo;
-        let soloing = snap.strips.iter().any(|s| s.solo) || snap.groups.iter().take(ng).any(|g| g.bus.solo);
+        // Linked pairs: L's strip runs both; R's own settings wait for it to be unlinked.
+        let nch = self.strips.len();
+        self.partner.iter_mut().for_each(|p| *p = None);
+        self.hidden.iter_mut().for_each(|h| *h = false);
+        for &[a, b] in &snap.links {
+            let (a, b) = (a.min(b), a.max(b));
+            if b >= nch || a == b || self.partner[a].is_some() || self.hidden[a] || self.partner[b].is_some() || self.hidden[b] { continue; }
+            self.partner[a] = Some(b); self.hidden[b] = true;
+        }
+        let hidden = &self.hidden;
+        let soloing = snap.strips.iter().enumerate().any(|(c, s)| s.solo && !hidden.get(c).copied().unwrap_or(false)) || snap.groups.iter().take(ng).any(|g| g.bus.solo);
         let nret = snap.returns.len().min(MAX_RETURNS);
         while self.returns.len() < nret { self.returns.push(Return { inserts: vec![], fader: Ramp::new(0.0), l: vec![0.0; MAX_BLOCK], r: vec![0.0; MAX_BLOCK] }); }
         self.returns.truncate(nret);
@@ -306,12 +348,18 @@ impl Mixer {
         let meters = self.meters.clone();
         for (i, &c) in self.live.iter().enumerate() {
             let Some(x) = inputs.get(i) else { continue };
+            if self.hidden[c] { continue; }
             let s = &mut self.strips[c];
             // A grouped channel's main output goes to its group's bus, not the master.
             let (out_l, out_r): (&mut [f32], &mut [f32]) = match self.route[c] {
                 Some(g) => { let gs = &mut self.groups[g].s; (&mut gs.l[..n], &mut gs.r[..n]) }
                 None => (&mut *out_l, &mut *out_r),
             };
+            if let Some(b) = self.partner[c] {
+                let y = self.slot.get(b).and_then(|&j| inputs.get(j)).copied();
+                stereo_pair(s, &mut self.returns, &meters, c, b, x, y, n, out_l, out_r);
+                continue;
+            }
             let (l, r) = (&mut s.l[..n], &mut s.r[..n]);
             l.copy_from_slice(&x[..n]);
             s.trim.apply(l);
@@ -399,6 +447,46 @@ impl Mixer {
     }
 }
 
+/// A linked pair through one strip: L (`x`, channel `a`) and R (`y`, channel `b`) get the same trim,
+/// EQ, filter, inserts, fader and mute, one ramp each driving both sides. The compressor's detector
+/// takes the louder side, so both are squeezed alike and the image stays put. Then width
+/// (mid/side), the stereo sends, and balance in place of pan.
+#[allow(clippy::too_many_arguments)]
+fn stereo_pair(s: &mut Strip, returns: &mut [Return], meters: &Meters, a: usize, b: usize, x: &[f32], y: Option<&[f32]>, n: usize, out_l: &mut [f32], out_r: &mut [f32]) {
+    let (l, r) = (&mut s.l[..n], &mut s.r[..n]);
+    l.copy_from_slice(&x[..n]);
+    match y { Some(y) => r.copy_from_slice(&y[..n]), None => r.fill(0.0) }
+    ramp2(&mut s.trim, l, r);
+    if s.comp_on { s.comp.run(l, Some(&mut *r)); ramp2(&mut s.makeup, l, r); } else { s.makeup.settle(); }
+    s.eq.run(l); s.eq_r.run(r);
+    if s.filter_on { s.hp.run(l); s.lp.run(l); s.hp_r.run(r); s.lp_r.run(r); }
+    for ins in s.inserts.iter_mut() { ins.process(l, r); }
+    if !(s.width.cur == 1.0 && s.width.target == 1.0) {
+        for k in 0..n {
+            let w = s.width.at(k, n);
+            let (m, d) = ((l[k] + r[k]) * 0.5, (l[k] - r[k]) * 0.5 * w);
+            l[k] = m + d; r[k] = m - d;
+        }
+    }
+    s.width.settle();
+    ramp2(&mut s.fader, l, r);
+    Meters::hold(&meters.strips[a], peak(l));
+    if let Some(m) = meters.strips.get(b) { Meters::hold(m, peak(r)); }
+    ramp2(&mut s.mute, l, r);
+    for (ri, g) in s.sends.iter_mut().enumerate() {
+        let Some(ret) = returns.get_mut(ri) else { continue };
+        if g.cur == 0.0 && g.target == 0.0 { continue; }
+        for k in 0..n { let gk = g.at(k, n); ret.l[k] += l[k] * gk; ret.r[k] += r[k] * gk; }
+        g.settle();
+    }
+    let (p0, p1) = (s.pan.cur, s.pan.target);
+    for k in 0..n {
+        let (gl, gr) = balance(p0 + (p1 - p0) * (k + 1) as f32 / n as f32);
+        out_l[k] += l[k] * gl; out_r[k] += r[k] * gr;
+    }
+    s.pan.settle();
+}
+
 /// Fill a slot list from the pool, in the order the state has them.
 fn take(have: &mut Vec<Insert>, want: &[InsertState], pool: &mut HashMap<String, Insert>, default_mix: f64) {
     for st in want { if let Some(mut ins) = pool.remove(&st.id) { ins.update(st, default_mix); have.push(ins); } }
@@ -418,7 +506,7 @@ mod tests {
         Snapshot {
             strips: (0..strips).map(|_| StripState { sends: vec![0.0, 0.0], ..Default::default() }).collect(),
             returns: vec![ReturnState { name: "Reverb".into(), inserts: vec![reverb], ..Default::default() }, ReturnState { name: "Delay".into(), inserts: vec![delay], ..Default::default() }],
-            master: MasterState::default(), groups: vec![],
+            master: MasterState::default(), groups: vec![], links: vec![],
         }
     }
 
@@ -499,6 +587,101 @@ mod tests {
         for _ in 0..10 { m.process(&[&x, &z], &mut l, &mut r); }
         assert!((l[100] - through).abs() < 0.01);
     }
+
+    /// A linked pair, fed `l` on channel 0 and `r` on channel 1, run for `blocks` blocks.
+    fn pair(st: impl Fn(&mut StripState), l: &[f32], r: &[f32], blocks: usize) -> (Mixer, Vec<f32>, Vec<f32>) {
+        let mut m = Mixer::new(48000.0, 2, vec![0, 1]);
+        let mut s = snap(2);
+        s.links = vec![[0, 1]];
+        st(&mut s.strips[0]);
+        // R's own settings must not matter while it is linked.
+        s.strips[1].fader = 0.0; s.strips[1].mute = true; s.strips[1].trim = 24.0;
+        let mut f = built(&m, &s);
+        m.apply(&s, &mut f);
+        let (mut ol, mut or) = (vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]);
+        for _ in 0..blocks { m.process(&[l, r], &mut ol, &mut or); }
+        (m, ol, or)
+    }
+    fn sine(f: f32, amp: f32) -> Vec<f32> { (0..MAX_BLOCK).map(|i| (i as f32 * f * std::f32::consts::TAU / 48000.0).sin() * amp).collect() }
+
+    #[test]
+    fn a_linked_pair_gives_both_sides_the_same_gain() {
+        // Comp on, EQ moved, trim and fader off unity: R at half of L must come out at half of L,
+        // so every stage (the compressor included, its detector linked) gained both sides alike.
+        let x = sine(375.0, 0.5);
+        let half: Vec<f32> = x.iter().map(|v| v * 0.5).collect();
+        let (_, l, r) = pair(|s| { s.comp = 60.0; s.trim = 6.0; s.low = -6.0; s.high = 3.0; s.fader = 80.0; }, &x, &half, 40);
+        for k in 0..MAX_BLOCK { assert!((r[k] - 0.5 * l[k]).abs() < 1e-4, "frame {k}: L {} R {}", l[k], r[k]); }
+        assert!(peak(&l) > 0.05);
+        // Identical inputs: identical outputs.
+        let (_, l, r) = pair(|s| { s.comp = 60.0; s.fader = 80.0; }, &x, &x, 40);
+        for k in 0..MAX_BLOCK { assert!((l[k] - r[k]).abs() < 1e-6); }
+    }
+
+    #[test]
+    fn the_linked_compressor_keeps_the_image() {
+        // Loud only on the left: the right is squeezed by exactly as much, not left alone.
+        let loud = sine(375.0, 0.9);
+        let quiet: Vec<f32> = loud.iter().map(|v| v * 0.1).collect();
+        let (_, l0, r0) = pair(|s| { s.fader = 80.0; }, &loud, &quiet, 40);
+        let (_, l1, r1) = pair(|s| { s.comp = 100.0; s.fader = 80.0; }, &loud, &quiet, 40);
+        let before = peak(&r0) / peak(&l0);
+        let after = peak(&r1) / peak(&l1);
+        assert!((before - after).abs() < 1e-3, "L/R ratio moved from {before} to {after}");
+    }
+
+    #[test]
+    fn balance_full_left_mutes_the_right() {
+        let x = sine(375.0, 0.3);
+        let (_, l, r) = pair(|s| { s.pan = -100.0; }, &x, &x, 40);
+        assert!(peak(&l) > 0.1);
+        assert!(peak(&r) < 1e-6, "{}", peak(&r));
+        let (_, l, r) = pair(|s| { s.pan = 100.0; }, &x, &x, 40);
+        assert!(peak(&l) < 1e-6 && peak(&r) > 0.1);
+        // Centre: both sides at unity (no pan law on a stereo pair).
+        assert_eq!(balance(0.0), (1.0, 1.0));
+        assert_eq!(balance(-0.5), (1.0, 0.5));
+    }
+
+    #[test]
+    fn meters_read_both_sides_of_a_pair() {
+        let x = sine(375.0, 0.4);
+        let quarter: Vec<f32> = x.iter().map(|v| v * 0.25).collect();
+        let (m, _, _) = pair(|s| { s.fader = 100.0; }, &x, &quarter, 4);
+        let (strips, _, _, _) = m.meters.read(0, 0);
+        // Each side on its own channel's meter (L on 0, R on 1), in proportion to its input.
+        assert!(strips[0] > 0.35, "L meter {}", strips[0]);
+        assert!((strips[1] / strips[0] - 0.25).abs() < 0.01, "L {} R {}", strips[0], strips[1]);
+    }
+
+    #[test]
+    fn width_zero_folds_a_pair_to_mono() {
+        let x = sine(375.0, 0.4);
+        let z = vec![0.0f32; MAX_BLOCK];
+        let (_, l, r) = pair(|s| { s.width = 0.0; }, &x, &z, 40);
+        for k in 0..MAX_BLOCK { assert!((l[k] - r[k]).abs() < 1e-6); }
+        assert!(peak(&l) > 0.1);
+    }
+
+    #[test]
+    fn a_hidden_rights_solo_is_ignored_and_unlinking_brings_two_strips_back() {
+        let x = sine(375.0, 0.3);
+        let mut m = Mixer::new(48000.0, 2, vec![0, 1]);
+        let mut s = snap(2);
+        s.links = vec![[1, 0]]; // given backwards: still L 0, R 1
+        s.strips[1].solo = true;
+        let mut f = built(&m, &s);
+        m.apply(&s, &mut f);
+        let (mut l, mut r) = (vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]);
+        for _ in 0..20 { m.process(&[&x, &x], &mut l, &mut r); }
+        assert!(peak(&l) > 0.1, "the pair should still speak");
+        // Unlinked: two mono strips, centre-panned, each at the pan law.
+        s.links.clear(); s.strips[1].solo = false;
+        m.apply(&s, &mut HashMap::new());
+        for _ in 0..20 { m.process(&[&x, &z(), ], &mut l, &mut r); }
+        assert!((peak(&l) - peak(&r)).abs() < 1e-3);
+    }
+    fn z() -> Vec<f32> { vec![0.0; MAX_BLOCK] }
 
     #[test]
     fn inserts_are_kept_by_id() {

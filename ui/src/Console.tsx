@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Fader, Knob, Popover, SearchField, StatusDot, Surface, Text } from '@satoramoto/zen';
 import {
-  BUILTINS, MAX_RETURNS, SLOTS, builtin, faderDb, letter, uid,
+  BUILTINS, MAX_RETURNS, SLOTS, builtin, faderDb, letter, pairName, uid,
   type BuiltinId, type GroupState, type InsertState, type MasterState, type MixEngine, type ReturnState, type StripState,
 } from './audio/mix';
 import { plugins, type PluginInfo } from './audio/native';
@@ -251,14 +251,17 @@ function Inserts({ engine, list, rows, onReturn, hue, onChange }: { engine: MixE
 /** A group's bus, shown as a strip of its own: its name and the fold on the scribble strip. */
 interface BusOf { g: GroupState; onName(name: string): void; onFold(): void }
 
-function Strip({ engine, c, x, rows, returns, level, set, bus, selected, onSelect }: {
+function Strip({ engine, c, x, rows, returns, level, set, bus, selected, onSelect, pair }: {
   engine: MixEngine; c: number; x: StripState; rows: number; returns: ReturnState[]; level: number; set(p: Partial<StripState>): void;
   bus?: BusOf; selected?: boolean; onSelect?(e: React.MouseEvent): void;
+  /** A linked stereo pair: its R channel, R's meter, R's name, and how to name both at once. */
+  pair?: StereoPair;
 }) {
-  const who = bus ? `${bus.g.name || 'Group'} bus` : `channel ${c + 1}`;
+  const nums = pair ? `${c + 1}${pair.r === c + 1 ? '–' : '+'}${pair.r + 1}` : `${c + 1}`;
+  const who = bus ? `${bus.g.name || 'Group'} bus` : `channel ${nums}`;
   return (
     <Surface layer="raised" border className={bus ? 'xl-strip xl-strip-group' : 'xl-strip'} data-muted={x.mute || undefined} data-hue={bus?.g.hue}
-      data-selected={selected || undefined}>
+      data-selected={selected || undefined} data-stereo={pair ? true : undefined}>
       <Inserts engine={engine} list={x.inserts} rows={rows} onReturn={false} hue={2} onChange={(inserts) => set({ inserts })} />
       <div className="xl-sec">
         <K label="Gain" value={x.trim} min={-24} max={24} step={0.5} center text={signed(x.trim)} onChange={(v) => set({ trim: v })} />
@@ -277,8 +280,10 @@ function Strip({ engine, c, x, rows, returns, level, set, bus, selected, onSelec
           ))}
         </div>
       )}
-      <div className="xl-sec">
-        <K label="Pan" value={x.pan} min={-100} max={100} step={2} center text={x.pan === 0 ? 'C' : x.pan < 0 ? `L${-x.pan}` : `R${x.pan}`} onChange={(v) => set({ pan: v })} />
+      <div className="xl-sec xl-sec-pan">
+        {pair ? <StereoKnobs x={x} set={set} /> : (
+          <K label="Pan" value={x.pan} min={-100} max={100} step={2} center text={x.pan === 0 ? 'C' : x.pan < 0 ? `L${-x.pan}` : `R${x.pan}`} onChange={(v) => set({ pan: v })} />
+        )}
       </div>
       <div className="xl-strip-ms">
         <Button label="M" size="icon" on={x.mute} pressed={x.mute} name={`Mute ${who}`} onPress={() => set({ mute: !x.mute })} />
@@ -286,7 +291,8 @@ function Strip({ engine, c, x, rows, returns, level, set, bus, selected, onSelec
       </div>
       <div className="xl-strip-fader">
         <Fader name={`${bus ? who : x.name || `Channel ${c + 1}`} level`} value={faderDb(x.fader)} level={x.fader} meter={level} kind={bus ? 'group' : 'part'} fillHeight onlevel={(v) => set({ fader: v })} />
-        <VU value={level} label={`${who} level`} />
+        <VU value={level} label={pair ? `Channel ${c + 1} (L) level` : `${who} level`} />
+        {pair && <VU value={pair.level} label={`Channel ${pair.r + 1} (R) level`} />}
       </div>
       {bus ? (
         <Surface as="label" material="screen" className="xl-scribble" title="Name this group">
@@ -296,15 +302,47 @@ function Strip({ engine, c, x, rows, returns, level, set, bus, selected, onSelec
           <input value={bus.g.name} placeholder="Group" spellCheck={false} aria-label="Group name" onChange={(e) => bus.onName(e.target.value)} />
         </Surface>
       ) : (
-        <Surface as="label" material="screen" className="xl-scribble" title="Name this track">
+        <Surface as="label" material="screen" className="xl-scribble" title={pair ? 'Name this stereo pair' : 'Name this track'}>
           <button type="button" className="xl-chnum" aria-pressed={!!selected} title="Select (⇧ a range, ⌘ more); ⌘G groups the selection"
-            onClick={(e) => { e.preventDefault(); onSelect?.(e); }}>{c + 1}</button>
-          <input value={x.name} placeholder={`Ch ${c + 1}`} spellCheck={false} aria-label={`Name for channel ${c + 1}`}
-            onChange={(e) => set({ name: e.target.value })} />
+            onClick={(e) => { e.preventDefault(); onSelect?.(e); }}>{nums}</button>
+          {pair ? (
+            <input value={pairName(x.name, pair.name)} placeholder={`St ${nums}`} spellCheck={false} aria-label={`Name for stereo pair ${nums}`}
+              onChange={(e) => pair.rename(e.target.value)} />
+          ) : (
+            <input value={x.name} placeholder={`Ch ${c + 1}`} spellCheck={false} aria-label={`Name for channel ${c + 1}`}
+              onChange={(e) => set({ name: e.target.value })} />
+          )}
         </Surface>
       )}
     </Surface>
   );
+}
+
+// ---------------------------------------------------------------- stereo pairs
+
+/** A pair linked in the Channels view, as its L strip sees it. */
+interface StereoPair { r: number; level: number; name: string; rename(name: string): void }
+
+/** A stereo pair's balance (in place of pan: the far side fades) and its width. */
+function StereoKnobs({ x, set }: { x: StripState; set(p: Partial<StripState>): void }) {
+  const w = x.width ?? 100;
+  return (
+    <>
+      <K label="Bal" value={x.pan} min={-100} max={100} step={2} center text={x.pan === 0 ? 'C' : x.pan < 0 ? `L${-x.pan}` : `R${x.pan}`} onChange={(v) => set({ pan: v })} />
+      <K label="Width" value={w - 100} min={-100} max={100} step={5} center text={`${w}%`} onChange={(v) => set({ width: v + 100 })} />
+    </>
+  );
+}
+
+/**
+ * The strips to show, in channel order: each channel with signal, a linked pair once at its L
+ * channel's place (shown if either side has signal), and the pair's R nowhere else.
+ */
+function consoleStrips(live: number[], links: [number, number][]): { c: number; r?: number }[] {
+  const right = new Map(links.map(([a, b]) => [a, b])), left = new Set(links.map(([, b]) => b));
+  const at = new Set(live);
+  for (const [a, b] of links) if (at.has(b)) at.add(a);
+  return [...at].sort((a, b) => a - b).filter((c) => !left.has(c)).map((c) => ({ c, r: right.get(c) }));
 }
 
 /** A return track: its inserts, the first built-in's controls where an input has its EQ, then mute and a fader. */
@@ -387,11 +425,24 @@ export function ConsoleView({ engine, live, onChange, onName }: { engine: MixEng
 
   // One more slot than the fullest strip has, so there's always somewhere to add one.
   const used = Math.max(0, ...live.map((c) => engine.strips[c].inserts.length), ...engine.returns.map((r) => r.inserts.length), ...engine.groups.map((g) => g.bus.inserts.length));
+  // A linked pair is one strip at its L channel's place; its R has none (see consoleStrips).
+  const order = consoleStrips(live, engine.links);
+  const rightOf = new Map(order.filter((u) => u.r !== undefined).map((u) => [u.c, u.r!]));
+  const hiddenR = new Set(engine.links.map(([, b]) => b));
+  // A pair's name is its two channels' names: "Keys" names them "Keys L" and "Keys R".
+  const renamePair = (a: number, b: number) => (v: string) => {
+    const t = v.trim(), l = t ? `${t} L` : '', r = t ? `${t} R` : '';
+    engine.set(a, { name: l }); engine.set(b, { name: r }); onName(a, l); onName(b, r); changed();
+  };
   const rows = clamp(used + 1, 1, SLOTS);
-  const strip = (c: number) => (
-    <Strip key={c} engine={engine} c={c} x={engine.strips[c]} rows={rows} returns={engine.returns} level={meters.strips[c] ?? 0} set={set(c)}
-      selected={sel.includes(c)} onSelect={(e) => select(c, e)} />
-  );
+  const strip = (c: number) => {
+    const r = rightOf.get(c);
+    return (
+      <Strip key={c} engine={engine} c={c} x={engine.strips[c]} rows={rows} returns={engine.returns} level={meters.strips[c] ?? 0} set={set(c)}
+        selected={sel.includes(c)} onSelect={(e) => select(c, e)}
+        pair={r === undefined ? undefined : { r, level: meters.strips[r] ?? 0, name: engine.strips[r].name, rename: renamePair(c, r) }} />
+    );
+  };
 
   // Strips in channel order; a group stands where its first member would, its bus first, then its
   // members under one coloured bar (or the bus alone when folded), as in Ableton.
@@ -399,12 +450,12 @@ export function ConsoleView({ engine, live, onChange, onName }: { engine: MixEng
   engine.groups.forEach((g, i) => g.members.forEach((c) => { if (!groupOf.has(c)) groupOf.set(c, i); }));
   const shown = new Set<number>();
   const blocks: React.ReactNode[] = [];
-  for (const c of live) {
+  for (const { c } of order) {
     const gi = groupOf.get(c);
     if (gi === undefined) { blocks.push(strip(c)); continue; }
     if (shown.has(gi)) continue;
     shown.add(gi);
-    const g = engine.groups[gi], members = g.members.filter((m) => live.includes(m));
+    const g = engine.groups[gi], members = g.members.filter((m) => order.some((u) => u.c === m) && !hiddenR.has(m));
     blocks.push(
       <div key={g.id} className="xl-group" data-hue={g.hue} data-folded={g.folded || undefined} role="group" aria-label={`${g.name || 'Group'}, ${members.length} channels`}>
         <div className="xl-group-bar">

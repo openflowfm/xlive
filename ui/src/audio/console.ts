@@ -7,7 +7,7 @@ import { MixerChannel, MixerEffect, dbGain, smooth } from './graph';
 import { Player, type PlayerSession, type ReadBlock } from '../engine/player';
 import {
   MASTER, STRIP, defaultReturns, faderGain, fitSends, newGroup, startFader, withoutMembers,
-  type GroupState, type InsertState, type Levels, type MasterState, type MixEngine, type MixSnapshot, type ReturnState, type StripState,
+  type GroupState, type InsertState, type Levels, type Link, type MasterState, type MixEngine, type MixSnapshot, type ReturnState, type StripState,
 } from './mix';
 
 export * from './mix';
@@ -55,7 +55,31 @@ class Chain {
   dispose() { this.slots.forEach((s) => s.dispose()); }
 }
 
-interface StripNodes { trim: GainNode; comp: DynamicsCompressorNode; makeup: GainNode; strip: MixerChannel; post: GainNode; inserts: Chain; pan: StereoPannerNode; mute: GainNode; sends: GainNode[] }
+/**
+ * A 2×2 gain matrix on a stereo signal (out L = ll·L + rl·R, out R = lr·L + rr·R): a linked pair's
+ * width (mid/side) and its balance.
+ */
+class Matrix {
+  readonly input: ChannelSplitterNode; readonly output: ChannelMergerNode;
+  private g: GainNode[];
+  constructor(private ctx: AudioContext) {
+    this.input = ctx.createChannelSplitter(2); this.output = ctx.createChannelMerger(2);
+    // ll, rl, lr, rr: from input side (0 L, 1 R) to output side.
+    this.g = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([from, to]) => { const g = ctx.createGain(); g.gain.value = from === to ? 1 : 0; this.input.connect(g, from); g.connect(this.output, 0, to); return g; });
+  }
+  set(ll: number, rl: number, lr: number, rr: number) { const now = this.ctx.currentTime; [ll, rl, lr, rr].forEach((v, i) => smooth(this.g[i].gain, v, now)); }
+  /** Width 0 (mono)…1 (as is)…2. */
+  width(w: number) { const a = (1 + w) / 2, b = (1 - w) / 2; this.set(a, b, b, a); }
+  /** Balance -1 (only L)…1 (only R): the far side fades, the near one stays at unity. */
+  balance(p: number) { this.set(p > 0 ? 1 - p : 1, 0, 0, p < 0 ? 1 + p : 1); }
+  dispose() { this.input.disconnect(); this.g.forEach((g) => g.disconnect()); this.output.disconnect(); }
+}
+
+interface StripNodes {
+  trim: GainNode; comp: DynamicsCompressorNode; makeup: GainNode; strip: MixerChannel; post: GainNode; inserts: Chain; pan: StereoPannerNode; mute: GainNode; sends: GainNode[];
+  /** A linked pair's strip: its two channels' inputs (merged into one stereo trim), width and balance. */
+  pair?: { inL: GainNode; inR: GainNode; width: Matrix; balance: Matrix };
+}
 interface ReturnNodes { input: GainNode; post: GainNode; inserts: Chain; fader: GainNode; meter: AnalyserNode }
 
 export class Console implements MixEngine {
@@ -76,7 +100,18 @@ export class Console implements MixEngine {
   failed: Record<string, string> = {};
   onUpdate?: () => void;
 
-  constructor(private s: PlayerSession, private read: ReadBlock, private live: number[], names: string[] = [], given?: BaseAudioContext) {
+  /** Linked stereo pairs, [L, R]: each runs through L's strip; R has none of its own. */
+  readonly links: Link[];
+  private partner = new Map<number, number>();
+  private hidden = new Set<number>();
+
+  constructor(private s: PlayerSession, private read: ReadBlock, private live: number[], names: string[] = [], given?: BaseAudioContext, links: Link[] = []) {
+    this.links = [];
+    for (const [x, y] of links) {
+      const a = Math.min(x, y), b = Math.max(x, y);
+      if (a === b || b >= s.channels || this.partner.has(a) || this.hidden.has(a) || this.partner.has(b) || this.hidden.has(b)) continue;
+      this.partner.set(a, b); this.hidden.add(b); this.links.push([a, b]);
+    }
     this.ctx = given ?? new AudioContext({ sampleRate: s.sampleRate, latencyHint: 'playback' });
     const ctx = this.ctx as AudioContext;
     this.master = ctx.createGain();
@@ -90,15 +125,18 @@ export class Console implements MixEngine {
     this.strips = Array.from({ length: s.channels }, (_, i) => ({ ...STRIP, name: names[i] ?? '', sends: [], inserts: [] }));
     // Start the sum a little down so a whole band at unity doesn't hit the limiter at once.
     for (const c of live) this.strips[c].fader = startFader(live.length);
-    this.chains = this.strips.map(() => this.nodes(false));
-    this.player = new Player(this.ctx, s, read, this.chains.map((c) => c.trim), live);
+    this.chains = this.strips.map((_, c) => this.nodes(this.partner.has(c), this.partner.has(c)));
+    // The player feeds each channel's strip; a pair's two channels feed its L strip's two sides.
+    const inputs: AudioNode[] = this.chains.map((ch) => ch.pair?.inL ?? ch.trim);
+    for (const [a, b] of this.partner) inputs[b] = this.chains[a].pair!.inR;
+    this.player = new Player(this.ctx, s, read, inputs, live);
     this.setReturns(defaultReturns());
     this.strips.forEach((_, c) => this.applyStrip(c));
     this.applyMaster();
   }
 
   /** One channel strip's nodes, into the master; a group's bus is the same strip, in stereo. */
-  private nodes(stereo: boolean): StripNodes {
+  private nodes(stereo: boolean, pair = false): StripNodes {
     const ctx = this.ctx as AudioContext;
     // The Model 16's order: the one-knob compressor sits after the trim, before the EQ.
     const trim = ctx.createGain(), comp = ctx.createDynamicsCompressor(), makeup = ctx.createGain();
@@ -110,8 +148,19 @@ export class Console implements MixEngine {
     const pre = ctx.createGain();
     strip.output.connect(pre);
     const inserts = new Chain(ctx, pre, post);
-    post.connect(mute); mute.connect(pan); pan.connect(this.master);
-    return { trim, comp, makeup, strip, post, inserts, pan, mute, sends: [] };
+    if (!pair) {
+      post.connect(mute); mute.connect(pan); pan.connect(this.master);
+      return { trim, comp, makeup, strip, post, inserts, pan, mute, sends: [] };
+    }
+    // A linked pair: both channels into one stereo trim (the compressor then hears both, so its
+    // detector is linked), width before the fader's mute and sends, balance after (the panner
+    // stays centred, so it passes the pair as it is).
+    const inL = ctx.createGain(), inR = ctx.createGain(), join = ctx.createChannelMerger(2);
+    for (const g of [inL, inR]) { g.channelCount = 1; g.channelCountMode = 'explicit'; }
+    inL.connect(join, 0, 0); inR.connect(join, 0, 1); join.connect(trim);
+    const width = new Matrix(ctx), balance = new Matrix(ctx);
+    post.connect(width.input); width.output.connect(mute); mute.connect(balance.input); balance.output.connect(pan); pan.connect(this.master);
+    return { trim, comp, makeup, strip, post, inserts, pan, mute, sends: [], pair: { inL, inR, width, balance } };
   }
 
   /** Make the group buses `gs`, and send each member's output to its group instead of the master. */
@@ -186,7 +235,7 @@ export class Console implements MixEngine {
 
   /** Everything a mix is: every strip (names included), the returns and the master. */
   snapshot(): MixSnapshot {
-    return { version: 2, strips: this.strips.map((x) => structuredClone(x)), returns: this.returns.map((r) => structuredClone(r)), groups: this.groups.map((g) => structuredClone(g)), master: { ...this.masterState } };
+    return { version: 2, strips: this.strips.map((x) => structuredClone(x)), returns: this.returns.map((r) => structuredClone(r)), groups: this.groups.map((g) => structuredClone(g)), master: { ...this.masterState }, links: this.links.map(([a, b]) => [a, b] as Link) };
   }
   async saveable() { return this.snapshot(); }
 
@@ -205,7 +254,7 @@ export class Console implements MixEngine {
   reset(c: number) { this.set(c, { ...STRIP, name: this.strips[c].name, fader: this.strips[c].fader, sends: this.returns.map(() => 0), inserts: this.strips[c].inserts }); }
 
   /** Anything soloed, anywhere: then only soloed channels, groups and their members sound. */
-  private soloing() { return this.strips.some((s) => s.solo) || this.groups.some((g) => g.bus.solo); }
+  private soloing() { return this.strips.some((s, c) => s.solo && !this.hidden.has(c)) || this.groups.some((g) => g.bus.solo); }
 
   private applyStrip(c: number) {
     const x = this.strips[c];
@@ -230,7 +279,8 @@ export class Console implements MixEngine {
     smooth(ch.makeup.gain, dbGain(k * 14), now);
     ch.strip.apply(0, [x.high, x.mid, x.low], x.filter, faderGain(x.fader));
     ch.inserts.set(x.inserts);
-    smooth(ch.pan.pan, x.pan / 100, now);
+    if (ch.pair) { ch.pair.width.width((x.width ?? 100) / 100); ch.pair.balance.balance(x.pan / 100); }
+    else smooth(ch.pan.pan, x.pan / 100, now);
     smooth(ch.mute.gain, audible ? 1 : 0, now);
     ch.sends.forEach((g, r) => smooth(g.gain, ((x.sends[r] ?? 0) / 100) ** 2, now));
   }
@@ -245,7 +295,10 @@ export class Console implements MixEngine {
 
   levels(): Levels {
     const peakOf = (a: AnalyserNode) => { a.getFloatTimeDomainData(this.samples); let p = 0; for (let i = 0; i < a.fftSize; i++) p = Math.max(p, Math.abs(this.samples[i])); return Math.min(1, p); };
-    return { strips: this.chains.map((c) => c.strip.level()), returns: this.rets.map((r) => peakOf(r.meter)), groups: this.gchains.map((g) => Math.max(...g.strip.stereoLevels())), master: peakOf(this.meter) };
+    // A pair's L meter is its L channel's, its R meter its R channel's.
+    const strips = this.chains.map((c) => (c.pair ? c.strip.stereoLevels()[0] : c.strip.level()));
+    for (const [a, b] of this.partner) strips[b] = this.chains[a].strip.stereoLevels()[1];
+    return { strips, returns: this.rets.map((r) => peakOf(r.meter)), groups: this.gchains.map((g) => Math.max(...g.strip.stereoLevels())), master: peakOf(this.meter) };
   }
 
   /**
@@ -255,7 +308,7 @@ export class Console implements MixEngine {
   async render(from: number, seconds: number): Promise<AudioBuffer> {
     const frames = Math.min(Math.floor(seconds * this.s.sampleRate), this.s.frames - Math.floor(from * this.s.sampleRate));
     const off = new OfflineAudioContext(2, frames, this.s.sampleRate);
-    const twin = new Console(this.s, this.read, this.live, [], off);
+    const twin = new Console(this.s, this.read, this.live, [], off, this.links);
     twin.restore(this.snapshot());
     await twin.player.schedule(Math.floor(from * this.s.sampleRate), frames);
     return off.startRendering();
@@ -263,7 +316,7 @@ export class Console implements MixEngine {
 
   close() {
     this.player.stop();
-    this.chains.forEach((c) => { c.strip.dispose(); c.inserts.dispose(); });
+    this.chains.forEach((c) => { c.strip.dispose(); c.inserts.dispose(); c.pair?.width.dispose(); c.pair?.balance.dispose(); });
     this.rets.forEach((r) => r.inserts.dispose());
     this.gchains.forEach((g) => { g.strip.dispose(); g.inserts.dispose(); });
     if ('close' in this.ctx) void (this.ctx as AudioContext).close();

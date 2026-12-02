@@ -275,6 +275,16 @@ html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: tr
 .xl-vu i[data-on][data-zone="red"] { background: var(--danger); }
 .xl-mixstate { white-space: nowrap; }
 
+/* A linked stereo pair: one strip, a little wider than a mono one, an L and an R meter beside
+   its fader, and balance and width where a mono strip has pan. */
+.xl-strip[data-stereo] { width: calc(60px + var(--space-3)); }
+.xl-strip[data-stereo] .xl-strip-fader { gap: 2px; }
+/* Balance and width sit side by side, smaller, in the room one pan knob takes, so every
+   strip's fader starts at the same height. */
+.xl-strip .xl-sec-pan { min-height: calc(40px + var(--xl-type-micro) + 6px); justify-content: center; }
+.xl-strip[data-stereo] .xl-sec-pan { flex-direction: row; gap: 2px; }
+.xl-strip[data-stereo] .xl-sec-pan .yh-knob { --yh-knob-ring: 28px; }
+
 /* Insert slots, Pro Tools' a–e: thin name plates at the top of every strip. A plug-in reads in the
    text colour, a built-in in the strip's hue; bypassed ones dim, ones that couldn't load warn. */
 .xl-inserts { gap: 1px; padding: 2px 0; border-top: 0; align-items: stretch; }

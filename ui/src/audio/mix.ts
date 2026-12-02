@@ -23,7 +23,10 @@ export interface StripState {
   comp: number; // one-knob compressor, 0 (off)…100
   high: number; mid: number; low: number; // dB, -36 (kill)…+12
   filter: number; // -100 (low-pass)…0 (off)…+100 (high-pass)
-  pan: number; // -100…+100
+  /** -100…+100: pan on a mono strip; balance on a linked stereo pair (-100 keeps only L). */
+  pan: number;
+  /** A linked pair's stereo width, 0 (mono)…100 (as recorded)…200. */
+  width: number;
   /** Post-fader send to each return, 0…100. */
   sends: number[];
   /** Pro Tools' place: after the channel's EQ and compressor, before the fader. */
@@ -43,13 +46,20 @@ export interface MasterState { fader: number }
  */
 export interface GroupState { id: string; name: string; hue: 1 | 2 | 3 | 4 | 5; members: number[]; folded: boolean; bus: StripState }
 
-export interface MixSnapshot { version: 2; strips: StripState[]; returns: ReturnState[]; groups?: GroupState[]; master: MasterState }
+/** Two channels linked in the Channels view, [L, R]: one stereo strip, with L's settings, runs both. */
+export type Link = [number, number];
+
+export interface MixSnapshot {
+  version: 2; strips: StripState[]; returns: ReturnState[]; groups?: GroupState[]; master: MasterState;
+  /** The stereo pairs this mix was made with (older mixes have none). */
+  links?: Link[];
+}
 
 /** How many insert slots a strip shows (Pro Tools' A–E). */
 export const SLOTS = 5;
 export const MAX_RETURNS = 8;
 
-export const STRIP: StripState = { name: '', trim: 0, comp: 0, high: 0, mid: 0, low: 0, filter: 0, pan: 0, sends: [], inserts: [], fader: 100, mute: false, solo: false };
+export const STRIP: StripState = { name: '', trim: 0, comp: 0, high: 0, mid: 0, low: 0, filter: 0, pan: 0, width: 100, sends: [], inserts: [], fader: 100, mute: false, solo: false };
 export const MASTER: MasterState = { fader: 100 };
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
@@ -93,6 +103,7 @@ export function migrate(m: Old): MixSnapshot | null {
       returns: (m.returns ?? defaultReturns()).map((r: Old) => ({ name: '', fader: 100, mute: false, ...r, inserts: [...(r.inserts ?? [])] })),
       groups: (m.groups ?? []).map((g: Old) => ({ ...g, members: [...(g.members ?? [])], bus: { ...STRIP, ...g.bus, sends: [...(g.bus?.sends ?? [])], inserts: [...(g.bus?.inserts ?? [])] } })),
       master: { ...MASTER, ...(m.master ?? {}) },
+      links: Array.isArray(m.links) ? m.links.filter((l: Old) => Array.isArray(l) && l.length === 2).map((l: Old) => [l[0], l[1]] as Link) : [],
     };
   }
   const o = m.master ?? {};
@@ -135,6 +146,8 @@ export interface MixEngine {
   returns: ReturnState[];
   groups: GroupState[];
   masterState: MasterState;
+  /** Linked stereo pairs, fixed for this console's life (a relink builds a new console). */
+  readonly links: Link[];
   /** Inserts that couldn't load, by id, with why. */
   failed: Record<string, string>;
   /** Called when something changes underneath the UI (a plug-in failed to load, playback ended). */
@@ -189,3 +202,31 @@ export function withoutMembers(gs: GroupState[], members: number[]) {
 
 /** A starting fader that leaves room when a whole band sums. */
 export function startFader(live: number) { return Math.min(100, Math.round(100 * Math.pow(1 / Math.sqrt(Math.max(1, live)), 1 / 3) * 1.2)); }
+
+/**
+ * A saved mix brought in line with the stereo links the Channels view has now. A pair's settings
+ * live once, on its first (L) channel: a newly linked pair takes L's settings as they are (R's wait,
+ * untouched, in case it's unlinked again); a pair that was unlinked since gives its settings to both
+ * channels (R keeps its own name, and gets its own copies of the inserts).
+ */
+export function withLinks(m: MixSnapshot, links: Link[]): MixSnapshot {
+  const now = new Set(links.map(([a, b]) => `${a}:${b}`));
+  const strips = m.strips.map((x) => ({ ...x }));
+  for (const [a, b] of m.links ?? []) {
+    if (now.has(`${a}:${b}`) || !strips[a] || !strips[b]) continue;
+    const from = strips[a];
+    strips[b] = {
+      ...structuredClone(from), name: strips[b].name, solo: false,
+      inserts: from.inserts.map((i) => ({ ...structuredClone(i), id: uid() })),
+    };
+  }
+  return { ...m, strips, links: links.map(([a, b]) => [a, b] as Link) };
+}
+
+/** A pair's name for its scribble strip: "Keys L" / "Keys R" read as "Keys"; the same name once. */
+export function pairName(l: string, r: string): string {
+  const side = /^(.*?)(?:[\s._-]+[lr]|[\s._-]*(?:left|right))$/i;
+  const a = side.exec(l.trim())?.[1] ?? l.trim(), b = side.exec(r.trim())?.[1] ?? r.trim();
+  if (a && a.toLowerCase() === b.toLowerCase()) return a;
+  return [l.trim(), r.trim()].filter(Boolean).join(' / ');
+}

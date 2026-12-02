@@ -294,7 +294,7 @@ mod tests {
         if let (Some(au), Some(&c)) = (&au, live.first()) {
             strips[c].inserts.push(InsertState { id: "au1".into(), kind: "au".into(), plugin: au.id.clone(), name: au.name.clone(), vendor: au.vendor.clone(), ..Default::default() });
         }
-        let snap = Snapshot { strips, returns: vec![ReturnState { name: "Reverb".into(), inserts: vec![b("rv", "reverb")], ..Default::default() }, ReturnState { name: "Delay".into(), inserts: vec![b("dl", "delay")], ..Default::default() }], master: MasterState::default(), groups: vec![crate::mixer::GroupState { id: "g".into(), name: "Drums".into(), hue: 1, members: live.iter().take(6).copied().collect(), folded: false, bus: StripState { comp: 30.0, sends: vec![10.0, 0.0], ..Default::default() } }] };
+        let snap = Snapshot { strips, returns: vec![ReturnState { name: "Reverb".into(), inserts: vec![b("rv", "reverb")], ..Default::default() }, ReturnState { name: "Delay".into(), inserts: vec![b("dl", "delay")], ..Default::default() }], master: MasterState::default(), groups: vec![crate::mixer::GroupState { id: "g".into(), name: "Drums".into(), hue: 1, members: live.iter().take(6).copied().collect(), folded: false, bus: StripState { comp: 30.0, sends: vec![10.0, 0.0], ..Default::default() } }], links: vec![] };
         let failed = e.apply(snap);
         assert!(failed.is_empty(), "{failed:?}");
         let from = (s.duration / 2.0).max(0.0);

@@ -3,7 +3,7 @@
 // mix and sends it over whenever it changes; the engine plays it and reports position and meters.
 import {
   MASTER, STRIP, defaultReturns, fitSends, newGroup, startFader, uid, withoutMembers,
-  type GroupState, type Levels, type MasterState, type MixEngine, type MixSnapshot, type PlayerLike, type ReturnState, type StripState,
+  type GroupState, type Levels, type Link, type MasterState, type MixEngine, type MixSnapshot, type PlayerLike, type ReturnState, type StripState,
 } from './mix';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -66,7 +66,11 @@ export class NativeConsole implements MixEngine {
   /** Inserts the engine already has: their saved state (it can be large) needn't go again. */
   private sent = new Set<string>();
 
-  constructor(path: string, s: { channels: number; duration: number }, live: number[], names: string[] = []) {
+  /** Linked stereo pairs: the engine runs each through its L strip (see mixer/mod.rs). */
+  readonly links: Link[];
+
+  constructor(path: string, s: { channels: number; duration: number }, live: number[], names: string[] = [], links: Link[] = []) {
+    this.links = links.map(([a, b]) => [a, b] as Link);
     this.player = new NativePlayer(this, s.duration);
     this.strips = Array.from({ length: s.channels }, (_, i) => ({ ...STRIP, name: names[i] ?? '', sends: [], inserts: [] }));
     for (const c of live) this.strips[c].fader = startFader(live.length);
@@ -141,7 +145,7 @@ export class NativeConsole implements MixEngine {
   }
 
   snapshot(): MixSnapshot {
-    return { version: 2, strips: this.strips.map((x) => structuredClone(x)), returns: this.returns.map((r) => structuredClone(r)), groups: this.groups.map((g) => structuredClone(g)), master: { ...this.masterState } };
+    return { version: 2, strips: this.strips.map((x) => structuredClone(x)), returns: this.returns.map((r) => structuredClone(r)), groups: this.groups.map((g) => structuredClone(g)), master: { ...this.masterState }, links: this.links.map(([a, b]) => [a, b] as Link) };
   }
 
   /** The mix with every plug-in's state as it is now, so a saved mix brings the plug-ins back as set. */

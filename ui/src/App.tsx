@@ -4,7 +4,7 @@ import { backend, isApp, type Dest, type Item, type Location, type Progress } fr
 import { hms, outputBytes } from './engine/core.js';
 import { ThemeChooser } from './Themes';
 import { ConsoleView, Transport } from './Console';
-import { Console as WebConsole, loadMix, saveMix, type MixEngine as Engine } from './audio/console';
+import { Console as WebConsole, loadMix, saveMix, withLinks, type MixEngine as Engine } from './audio/console';
 import { NativeConsole, nativeAvailable } from './audio/native';
 import { overview, stereoHints, type PairStats } from './engine/overview';
 
@@ -97,31 +97,40 @@ export function App() {
   const need = s ? outputBytes(s, n, bits) : 0;
   const free = cur && isApp ? backend.free(cur, dest) : null;
 
-  // One console per open session, fed straight from the card; rebuilt when the session changes.
+  // One console per open session, fed straight from the card; rebuilt when the session changes,
+  // and when the stereo links do (a linked pair is one strip in it).
   const liveKey = cur && st?.levels ? cur.key : null;
+  const linkKey = JSON.stringify(st?.links ?? []);
   useEffect(() => {
     if (!cur || !liveKey) { setEngine(null); return; }
     const lv = state[cur.key]?.levels ?? [];
+    const links: Link[] = state[cur.key]?.links ?? [];
     const live = lv.map((v, i) => (v !== null && v > -90 ? i : -1)).filter((i) => i >= 0);
-    const chans = live.length ? live : lv.map((_, i) => i), names = state[cur.key]?.names ?? [];
+    const read = new Set(live.length ? live : lv.map((_, i) => i));
+    // Both sides of a pair are read when either has signal.
+    for (const [a, b] of links) if (read.has(a) || read.has(b)) { read.add(a); read.add(b); }
+    const chans = [...read].sort((a, b) => a - b), names = state[cur.key]?.names ?? [];
     // The desktop app mixes natively, where Audio Units and VST3s can go in the inserts; the
     // browser (and the demo, which only exists in the page) mixes with Web Audio.
     const e: Engine = nativeAvailable && cur.session.path && !cur.demo
-      ? new NativeConsole(cur.session.path, cur.session, chans, names)
+      ? new NativeConsole(cur.session.path, cur.session, chans, names, links)
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      : new WebConsole(cur.session as any, backend.reader(cur), chans, names);
+      : new WebConsole(cur.session as any, backend.reader(cur), chans, names, undefined, links);
     e.player.onError = (err) => setStatus({ kind: 'error', message: `Playback stopped: ${err.message}` });
     // Bring back this recording's last mix (kept in local storage, never on the card), names too.
     const saved = loadMix(cur.session.id);
     if (saved) {
-      e.restore(saved);
+      // Linked since it was saved: L's settings run the pair. Unlinked: both get the pair's.
+      e.restore(withLinks(saved, links));
+      // Keep it saved with these links, so the change is applied once, not again on every load.
+      if (JSON.stringify(saved.links ?? []) !== JSON.stringify(links)) saveMix(cur.session.id, e.snapshot());
       const names = e.strips.map((x) => x.name);
       if (names.some(Boolean)) patch(cur.key, (x) => ({ ...x, names: names.map((n, i) => n || x.names[i] || '') }));
     }
     setEngine(e);
     return () => e.close();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveKey]);
+  }, [liveKey, linkKey]);
   const live = st?.levels ? st.levels.map((v, i) => (v !== null && v > -90 ? i : -1)).filter((i) => i >= 0) : [];
 
   const doExport = async () => {
@@ -229,7 +238,7 @@ export function App() {
             <Channels st={st} channels={s.channels} show={show} onShow={setShow} busy={busy} gridRef={gridRef}
               onSeek={engine ? (f) => engine.player.seek(f * s.duration) : undefined}
               onToggle={(cs, on) => patch(cur.key, (x) => { const sel = new Set(x.sel); for (const c of cs) { if (on) sel.add(c); else sel.delete(c); } return { ...x, sel, touched: true }; })}
-              onLinks={(links: Link[]) => { saveLinks(s.id, links); patch(cur.key, (x) => ({ ...x, links })); }}
+              onLinks={(links: Link[]) => { if (engine) keepMix(engine, s.id); saveLinks(s.id, links); patch(cur.key, (x) => ({ ...x, links })); }}
               onName={(c, v) => { if (engine) { engine.set(c, { name: v }); saveSoon(engine, s.id); } patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; const sel = new Set(x.sel); sel.add(c); return { ...x, names, sel, touched: true }; }); }} />
             )}
           </section>
@@ -277,6 +286,18 @@ function ExportMenu({ status, busy, children }: { status: Status; busy: boolean;
 
 /** Saves the mix a moment after the last change, so dragging a fader doesn't write on every step. */
 let saveTimer: number | undefined;
+/**
+ * Save the mix now, before its console is replaced (a relink builds a new one). Plug-in states
+ * come from the last full save, since the engine is about to go.
+ */
+function keepMix(engine: Engine, sessionId: string) {
+  window.clearTimeout(saveTimer);
+  const before = loadMix(sessionId), m = engine.snapshot();
+  const states = new Map([...(before?.strips ?? []), ...(before?.groups ?? []).map((g) => g.bus)].flatMap((x) => x.inserts).filter((i) => i.state).map((i) => [i.id, i.state]));
+  for (const ins of [...m.strips, ...(m.groups ?? []).map((g) => g.bus)].flatMap((x) => x.inserts)) if (!ins.state && states.has(ins.id)) ins.state = states.get(ins.id);
+  saveMix(sessionId, m);
+}
+
 function saveSoon(engine: Engine, sessionId: string) {
   window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => { void engine.saveable().then((m) => saveMix(sessionId, m)); }, 400);
