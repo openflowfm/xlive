@@ -110,6 +110,9 @@ pub struct Snapshot {
     pub strips: Vec<StripState>, pub returns: Vec<ReturnState>, pub groups: Vec<GroupState>, pub master: MasterState,
     /// Stereo pairs linked in the Channels view, [L, R]: one strip (L's settings) runs both.
     pub links: Vec<[usize; 2]>,
+    /// Channels switched off (unchecked) in the Channels view: out of the mix and off the console,
+    /// their settings kept for when they come back.
+    pub off: Vec<usize>,
 }
 
 /// Fader position to gain: 100 is unity, 127 about +6 dB, 0 silence (mix[flow]'s cubic taper).
@@ -386,7 +389,10 @@ impl Mixer {
             self.partner[a] = Some(b); self.hidden[b] = true;
         }
         let hidden = &self.hidden;
-        let soloing = snap.strips.iter().enumerate().any(|(c, s)| s.solo && !hidden.get(c).copied().unwrap_or(false)) || snap.groups.iter().take(ng).any(|g| g.bus.solo);
+        // A switched-off channel is silent, and its solo doesn't count; a pair goes with its L.
+        let off: Vec<bool> = (0..nch).map(|c| snap.off.contains(&c)).collect();
+        let off_at = |c: usize| off.get(c).copied().unwrap_or(false);
+        let soloing = snap.strips.iter().enumerate().any(|(c, s)| s.solo && !hidden.get(c).copied().unwrap_or(false) && !off_at(c)) || snap.groups.iter().take(ng).any(|g| g.bus.solo);
         let nret = snap.returns.len().min(MAX_RETURNS);
         while self.returns.len() < nret { self.returns.push(Return { inserts: vec![], fader: Ramp::new(0.0), eq: [ChanEq::new(sr), ChanEq::new(sr)], bal: Ramp::new(0.0), l: vec![0.0; MAX_BLOCK], r: vec![0.0; MAX_BLOCK] }); }
         self.returns.truncate(nret);
@@ -394,7 +400,7 @@ impl Mixer {
             let st = snap.strips.get(c).cloned().unwrap_or_default();
             s.set(&st, nret, sr);
             let in_solo_group = self.route[c].map(group_solo).unwrap_or(false);
-            s.mute.set(if if soloing { st.solo || in_solo_group } else { !st.mute } { 1.0 } else { 0.0 });
+            s.mute.set(if !off_at(c) && if soloing { st.solo || in_solo_group } else { !st.mute } { 1.0 } else { 0.0 });
             take(&mut s.inserts, &st.inserts, &mut pool, 30.0);
         }
         for (g, grp) in self.groups.iter_mut().enumerate() {
@@ -640,7 +646,7 @@ mod tests {
         Snapshot {
             strips: (0..strips).map(|_| StripState { sends: vec![0.0, 0.0], ..Default::default() }).collect(),
             returns: vec![ReturnState { name: "Reverb".into(), inserts: vec![reverb], ..Default::default() }, ReturnState { name: "Delay".into(), inserts: vec![delay], ..Default::default() }],
-            master: MasterState::default(), groups: vec![], links: vec![],
+            master: MasterState::default(), groups: vec![], links: vec![], off: vec![],
         }
     }
 
@@ -816,6 +822,28 @@ mod tests {
         assert!((peak(&l) - peak(&r)).abs() < 1e-3);
     }
     fn z() -> Vec<f32> { vec![0.0; MAX_BLOCK] }
+
+    #[test]
+    fn a_switched_off_channel_is_silent_and_its_solo_ignored() {
+        let x = vec![0.25f32; MAX_BLOCK];
+        let mut m = Mixer::new(48000.0, 2, vec![0, 1]);
+        let mut s = snap(2);
+        s.strips[1].solo = true; // soloed, then switched off: must not silence channel 0
+        s.off = vec![1];
+        let mut f = built(&m, &s);
+        m.apply(&s, &mut f);
+        let z = vec![0.0f32; MAX_BLOCK];
+        let (mut l, mut r) = (vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]);
+        for _ in 0..20 { m.process(&[&z, &x], &mut l, &mut r); }
+        assert!(peak(&l) < 1e-6 && peak(&r) < 1e-6, "channel 1 is off: {} {}", peak(&l), peak(&r));
+        for _ in 0..20 { m.process(&[&x, &z], &mut l, &mut r); }
+        assert!(peak(&l) > 0.05, "channel 0 still plays");
+        // Back on: it plays again, with its settings as they were.
+        s.off.clear(); s.strips[1].solo = false;
+        m.apply(&s, &mut HashMap::new());
+        for _ in 0..20 { m.process(&[&z, &x], &mut l, &mut r); }
+        assert!(peak(&l) > 0.05);
+    }
 
     #[test]
     fn inserts_are_kept_by_id() {
