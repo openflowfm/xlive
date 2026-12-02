@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened-runtime exceptions for hosting third-party Audio Units (v2, in-process) and VST3s
+  (src-tauri/src/mixer/au.rs, vst3.rs). Without these a notarised build refuses to load any
+  plug-in signed by another team, or crashes inside plug-ins that JIT or patch code.
+-->
+<plist version="1.0">
+<dict>
+  <!-- Load plug-in binaries signed by other developers (or ad-hoc / unsigned). -->
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+  <!-- Plug-ins that JIT-compile DSP or scripts (MAP_JIT). -->
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <!-- Older plug-ins and copy-protection layers that write executable memory without MAP_JIT. -->
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+</dict>
+</plist>
