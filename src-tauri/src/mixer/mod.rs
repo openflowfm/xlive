@@ -48,20 +48,55 @@ pub struct StripState {
     pub width: f64,
     pub sends: Vec<f64>, pub fader: f64, pub mute: bool, pub solo: bool,
     pub inserts: Vec<InsertState>,
+    /// The 88R-style input keys: an 80 Hz low cut and polarity.
+    pub locut: bool, pub phase: bool,
+    /// The EQ in or out of circuit, and where its bands sit (`low`/`mid`/`high` are their gains, dB).
+    pub eq_on: bool, pub lf_freq: f64, pub mf_freq: f64, pub mf_q: f64, pub hf_freq: f64,
 }
 impl Default for StripState {
-    fn default() -> Self { StripState { trim: 0.0, comp: 0.0, high: 0.0, mid: 0.0, low: 0.0, filter: 0.0, pan: 0.0, width: 100.0, sends: vec![], fader: 100.0, mute: false, solo: false, inserts: vec![] } }
+    fn default() -> Self {
+        StripState { trim: 0.0, comp: 0.0, high: 0.0, mid: 0.0, low: 0.0, filter: 0.0, pan: 0.0, width: 100.0, sends: vec![], fader: 100.0, mute: false, solo: false, inserts: vec![],
+            locut: false, phase: false, eq_on: true, lf_freq: 100.0, mf_freq: 1200.0, mf_q: 0.7, hf_freq: 8000.0 }
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
-pub struct ReturnState { pub name: String, pub fader: f64, pub mute: bool, pub inserts: Vec<InsertState> }
-impl Default for ReturnState { fn default() -> Self { ReturnState { name: String::new(), fader: 100.0, mute: false, inserts: vec![] } } }
+pub struct ReturnState {
+    pub name: String, pub fader: f64, pub mute: bool, pub inserts: Vec<InsertState>,
+    /// The return's own shelves (dB) and balance (-100…100).
+    pub lf: f64, pub hf: f64, pub bal: f64,
+}
+impl Default for ReturnState { fn default() -> Self { ReturnState { name: String::new(), fader: 100.0, mute: false, inserts: vec![], lf: 0.0, hf: 0.0, bal: 0.0 } } }
 
+/// The master: a mastering chain, top to bottom, each section with its IN key.
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
-pub struct MasterState { pub fader: f64 }
-impl Default for MasterState { fn default() -> Self { MasterState { fader: 100.0 } } }
+pub struct MasterState {
+    pub fader: f64,
+    /// Input: trim (dB), high-pass (Hz; 20 is out of the way), drive (0–100).
+    pub in_on: bool, pub trim: f64, pub hpf: f64, pub drive: f64,
+    /// Master EQ: low shelf, mid peak, air shelf; gains in dB.
+    pub eq_on: bool, pub low: f64, pub low_f: f64, pub mid: f64, pub mid_f: f64, pub air: f64, pub air_f: f64,
+    /// Bus compressor: threshold dB, ratio, attack ms, release ms, makeup dB.
+    pub comp_on: bool, pub thresh: f64, pub ratio: f64, pub attack: f64, pub release: f64, pub makeup: f64,
+    /// Stereo image: width 0–200 (100 as mixed), or the whole mix summed to mono.
+    pub image_on: bool, pub width: f64, pub mono: bool,
+    /// Limiter: output gain into it (dB) and its ceiling (dBFS).
+    pub limit_on: bool, pub out: f64, pub ceiling: f64,
+}
+impl Default for MasterState {
+    fn default() -> Self {
+        MasterState {
+            fader: 100.0,
+            in_on: true, trim: 0.0, hpf: 20.0, drive: 0.0,
+            eq_on: true, low: 0.0, low_f: 80.0, mid: 0.0, mid_f: 1000.0, air: 0.0, air_f: 12000.0,
+            comp_on: true, thresh: 0.0, ratio: 2.0, attack: 10.0, release: 200.0, makeup: 0.0,
+            image_on: true, width: 100.0, mono: false,
+            limit_on: true, out: 0.0, ceiling: -1.0,
+        }
+    }
+}
 
 /// A group track, Ableton's: its member channels sum into a bus that is a whole channel strip of
 /// its own (trim, comp, EQ, inserts, sends, pan, fader) before the master.
@@ -112,8 +147,8 @@ impl Insert {
             let p = |k: &str, d: f64| st.params.get(k).copied().unwrap_or(d);
             mix.set((p("mix", default_mix) / 100.0).clamp(0.0, 1.0) as f32);
             match fx {
-                Builtin::Reverb(r) => r.set(p("decay", 2.2), p("tone", 55.0)),
-                Builtin::Delay(d) => d.set(p("time", 375.0), p("feedback", 30.0), p("tone", 45.0)),
+                Builtin::Reverb(r) => r.set(p("decay", 2.2), p("tone", 55.0), p("size", 100.0) / 100.0, p("pre", 0.0), p("freeze", 0.0) > 0.5),
+                Builtin::Delay(d) => d.set(p("time", 375.0), p("feedback", 30.0), p("tone", 45.0), p("ping", 0.0) > 0.5, p("freeze", 0.0) > 0.5),
             }
         }
     }
@@ -146,10 +181,34 @@ impl Insert {
 // ---------------------------------------------------------------- meters
 
 /// Peak levels since the UI last looked, written by the audio thread without locking.
-pub struct Meters { pub strips: Vec<AtomicU32>, pub returns: Vec<AtomicU32>, pub groups: Vec<AtomicU32>, pub master: AtomicU32 }
+pub struct Meters {
+    pub strips: Vec<AtomicU32>, pub returns: Vec<AtomicU32>, pub groups: Vec<AtomicU32>, pub master: AtomicU32,
+    /// Compressor gain reduction (dB) per channel and per group bus.
+    pub gr: Vec<AtomicU32>, pub group_gr: Vec<AtomicU32>,
+    /// The master's two sides (peak), their RMS for the VUs, its bus compressor's reduction, and
+    /// momentary loudness (LUFS; set, not held).
+    pub lr: [AtomicU32; 2], pub vu: [AtomicU32; 2], pub master_gr: AtomicU32, pub lufs: AtomicU32,
+}
+
+/// The meters beyond plain peaks, as the UI reads them.
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Extra { pub gr: Vec<f32>, pub group_gr: Vec<f32>, pub lr: [f32; 2], pub vu: [f32; 2], pub master_gr: f32, pub lufs: f32 }
+
 impl Meters {
     fn new(strips: usize) -> Self {
-        Meters { strips: (0..strips).map(|_| AtomicU32::new(0)).collect(), returns: (0..MAX_RETURNS).map(|_| AtomicU32::new(0)).collect(), groups: (0..MAX_GROUPS).map(|_| AtomicU32::new(0)).collect(), master: AtomicU32::new(0) }
+        let z = |n: usize| (0..n).map(|_| AtomicU32::new(0)).collect::<Vec<_>>();
+        Meters {
+            strips: z(strips), returns: z(MAX_RETURNS), groups: z(MAX_GROUPS), master: AtomicU32::new(0),
+            gr: z(strips), group_gr: z(MAX_GROUPS), lr: Default::default(), vu: Default::default(), master_gr: AtomicU32::new(0), lufs: AtomicU32::new((-70f32).to_bits()),
+        }
+    }
+    pub fn extra(&self, groups: usize) -> Extra {
+        Extra {
+            gr: self.gr.iter().map(Self::take).collect(), group_gr: self.group_gr.iter().take(groups).map(Self::take).collect(),
+            lr: [Self::take(&self.lr[0]).min(1.0), Self::take(&self.lr[1]).min(1.0)], vu: [Self::take(&self.vu[0]), Self::take(&self.vu[1])],
+            master_gr: Self::take(&self.master_gr), lufs: f32::from_bits(self.lufs.load(Ordering::Relaxed)),
+        }
     }
     fn hold(a: &AtomicU32, v: f32) { let old = f32::from_bits(a.load(Ordering::Relaxed)); if v > old { a.store(v.to_bits(), Ordering::Relaxed); } }
     fn take(a: &AtomicU32) -> f32 { f32::from_bits(a.swap(0, Ordering::Relaxed)) }
@@ -161,10 +220,12 @@ impl Meters {
 // ---------------------------------------------------------------- the graph
 
 struct Strip {
-    trim: Ramp, comp: Compressor, comp_on: bool, makeup: Ramp, eq: Isolator,
+    trim: Ramp, comp: Compressor, comp_on: bool, makeup: Ramp, eq: ChanEq,
     hp: Biquad, lp: Biquad, filter_on: bool,
     /// The right side's EQ and filters when this strip runs a linked pair (same settings as L's).
-    eq_r: Isolator, hp_r: Biquad, lp_r: Biquad,
+    eq_r: ChanEq, hp_r: Biquad, lp_r: Biquad,
+    /// Low cut (80 Hz, both sides) and polarity (+1 or -1).
+    lc: Biquad, lc_r: Biquad, locut: bool, sign: f32,
     inserts: Vec<Insert>,
     fader: Ramp, mute: Ramp, pan: Ramp, width: Ramp, sends: Vec<Ramp>,
     l: Vec<f32>, r: Vec<f32>,
@@ -185,8 +246,9 @@ impl Strip {
     fn new(sr: f64) -> Self {
         Strip {
             trim: Ramp::new(1.0), comp: Compressor::new(sr, 0.0, 6.0, 1.0, 0.005, 0.15), comp_on: false, makeup: Ramp::new(1.0),
-            eq: Isolator::new(sr), hp: Biquad::new(Kind::Highpass, 10.0, 0.0, sr), lp: Biquad::new(Kind::Lowpass, sr / 2.0, 0.0, sr), filter_on: false,
-            eq_r: Isolator::new(sr), hp_r: Biquad::new(Kind::Highpass, 10.0, 0.0, sr), lp_r: Biquad::new(Kind::Lowpass, sr / 2.0, 0.0, sr),
+            eq: ChanEq::new(sr), hp: Biquad::new(Kind::Highpass, 10.0, 0.0, sr), lp: Biquad::new(Kind::Lowpass, sr / 2.0, 0.0, sr), filter_on: false,
+            lc: Biquad::new(Kind::Highpass, 80.0, -3.01, sr), lc_r: Biquad::new(Kind::Highpass, 80.0, -3.01, sr), locut: false, sign: 1.0,
+            eq_r: ChanEq::new(sr), hp_r: Biquad::new(Kind::Highpass, 10.0, 0.0, sr), lp_r: Biquad::new(Kind::Lowpass, sr / 2.0, 0.0, sr),
             inserts: vec![], fader: Ramp::new(1.0), mute: Ramp::new(1.0), pan: Ramp::new(0.0), width: Ramp::new(1.0), sends: vec![],
             l: vec![0.0; MAX_BLOCK], r: vec![0.0; MAX_BLOCK],
         }
@@ -198,8 +260,10 @@ impl Strip {
         let k = st.comp / 100.0;
         self.comp.threshold = -k * 36.0; self.comp.ratio = 1.0 + k * 7.0; self.comp_on = k > 0.0;
         self.makeup.set(db_gain(k * 14.0) as f32);
-        self.eq.set(st.low, st.mid, st.high);
-        self.eq_r.set(st.low, st.mid, st.high);
+        let b = |v: f64| v.clamp(-18.0, 18.0);
+        for eq in [&mut self.eq, &mut self.eq_r] { eq.set(st.eq_on, st.lf_freq, b(st.low), st.mf_freq, b(st.mid), st.mf_q, st.hf_freq, b(st.high)); }
+        self.locut = st.locut;
+        self.sign = if st.phase { -1.0 } else { 1.0 };
         self.filter_on = st.filter != 0.0;
         let hp = if st.filter > 0.0 { 20.0 * 1000f64.powf(st.filter / 100.0) } else { 10.0 };
         let lp = if st.filter < 0.0 { 20000.0 * (40.0f64 / 20000.0).powf(-st.filter / 100.0) } else { sr / 2.0 };
@@ -211,14 +275,44 @@ impl Strip {
         for (r, g) in self.sends.iter_mut().enumerate() { let v = st.sends.get(r).copied().unwrap_or(0.0) / 100.0; g.set((v * v) as f32); }
     }
     fn settle(&mut self) {
-        for r in [&mut self.trim, &mut self.makeup, &mut self.fader, &mut self.mute, &mut self.pan, &mut self.width].into_iter().chain(self.sends.iter_mut()).chain(self.eq.gains.iter_mut()).chain(self.eq_r.gains.iter_mut()) { r.settle(); }
+        for r in [&mut self.trim, &mut self.makeup, &mut self.fader, &mut self.mute, &mut self.pan, &mut self.width].into_iter().chain(self.sends.iter_mut()) { r.settle(); }
     }
 }
 
-/// A group's bus: a strip run in stereo (the right side's EQ and filters are its own).
-struct Group { s: Strip, eq_r: Isolator, hp_r: Biquad, lp_r: Biquad }
+/// A group's bus: a strip run in stereo (the strip's own right-side EQ and filters do the R side).
+struct Group { s: Strip }
 
-struct Return { inserts: Vec<Insert>, fader: Ramp, l: Vec<f32>, r: Vec<f32> }
+struct Return { inserts: Vec<Insert>, fader: Ramp, eq: [ChanEq; 2], bal: Ramp, l: Vec<f32>, r: Vec<f32> }
+
+/// The master's chain, in signal order.
+struct Chain {
+    st: MasterState,
+    trim: Ramp, hpf: [Biquad; 2], eq: [ChanEq; 2], comp: Compressor, makeup: Ramp, width: Ramp, out: Ramp,
+    limiter: Limiter, loud: Loudness,
+}
+impl Chain {
+    fn new(sr: f64) -> Self {
+        let mut comp = Compressor::new(sr, 0.0, 6.0, 1.0, 0.01, 0.2);
+        comp.auto_makeup = false;
+        Chain {
+            st: MasterState::default(), trim: Ramp::new(1.0), hpf: [Biquad::new(Kind::Highpass, 20.0, -3.01, sr); 2], eq: [ChanEq::new(sr), ChanEq::new(sr)],
+            comp, makeup: Ramp::new(1.0), width: Ramp::new(1.0), out: Ramp::new(1.0),
+            limiter: Limiter::new(sr, -1.0, 6.0, 0.12), loud: Loudness::new(sr),
+        }
+    }
+    fn set(&mut self, m: &MasterState) {
+        self.trim.set(if m.in_on { db_gain(m.trim) as f32 } else { 1.0 });
+        for f in self.hpf.iter_mut() { f.set(m.hpf.clamp(10.0, 400.0)); }
+        for eq in self.eq.iter_mut() { eq.set(m.eq_on, m.low_f, m.low, m.mid_f, m.mid, 0.7, m.air_f, m.air); }
+        self.comp.threshold = m.thresh; self.comp.ratio = m.ratio.max(1.0); self.comp.attack = m.attack.max(0.05) / 1000.0; self.comp.release = m.release.max(5.0) / 1000.0;
+        self.makeup.set(if m.comp_on { db_gain(m.makeup) as f32 } else { 1.0 });
+        self.width.set(if !m.image_on { 1.0 } else if m.mono { 0.0 } else { (m.width / 100.0).clamp(0.0, 2.0) as f32 });
+        self.out.set(if m.limit_on { db_gain(m.out) as f32 } else { 1.0 });
+        self.limiter.set_ceiling(m.ceiling.clamp(-12.0, 0.0));
+        self.st = m.clone();
+    }
+    fn settle(&mut self) { for r in [&mut self.trim, &mut self.makeup, &mut self.width, &mut self.out] { r.settle(); } }
+}
 
 pub struct Mixer {
     pub sr: f64,
@@ -235,7 +329,7 @@ pub struct Mixer {
     /// Which group bus each channel feeds, if any.
     route: Vec<Option<usize>>,
     master: Ramp,
-    limiter: Limiter,
+    chain: Chain,
     pub meters: Arc<Meters>,
     state: Snapshot,
     applied: bool,
@@ -248,8 +342,7 @@ impl Mixer {
         for (i, &c) in live.iter().enumerate() { if c < channels { slot[c] = i; } }
         Mixer {
             sr, live, slot, partner: vec![None; channels], hidden: vec![false; channels], strips, returns: vec![], groups: vec![], route: vec![None; channels], master: Ramp::new(1.0),
-            // A brick-wall-ish safety net: summing 32 channels at unity clips easily.
-            limiter: Limiter::new(sr, -1.0, 6.0, 0.12),
+            chain: Chain::new(sr),
             meters: Arc::new(Meters::new(channels)),
             state: Snapshot::default(),
             applied: false,
@@ -277,7 +370,7 @@ impl Mixer {
         // Groups: each channel feeds at most one (the first that names it).
         let ng = snap.groups.len().min(MAX_GROUPS);
         let sr = self.sr;
-        while self.groups.len() < ng { let mut s = Strip::new(sr); s.fader = Ramp::new(0.0); self.groups.push(Group { s, eq_r: Isolator::new(sr), hp_r: Biquad::new(Kind::Highpass, 10.0, 0.0, sr), lp_r: Biquad::new(Kind::Lowpass, sr / 2.0, 0.0, sr) }); }
+        while self.groups.len() < ng { let mut s = Strip::new(sr); s.fader = Ramp::new(0.0); self.groups.push(Group { s }); }
         self.groups.truncate(ng);
         self.route.iter_mut().for_each(|r| *r = None);
         for (g, gs) in snap.groups.iter().take(ng).enumerate() { for &c in &gs.members { if let Some(r) = self.route.get_mut(c) { if r.is_none() { *r = Some(g); } } } }
@@ -295,7 +388,7 @@ impl Mixer {
         let hidden = &self.hidden;
         let soloing = snap.strips.iter().enumerate().any(|(c, s)| s.solo && !hidden.get(c).copied().unwrap_or(false)) || snap.groups.iter().take(ng).any(|g| g.bus.solo);
         let nret = snap.returns.len().min(MAX_RETURNS);
-        while self.returns.len() < nret { self.returns.push(Return { inserts: vec![], fader: Ramp::new(0.0), l: vec![0.0; MAX_BLOCK], r: vec![0.0; MAX_BLOCK] }); }
+        while self.returns.len() < nret { self.returns.push(Return { inserts: vec![], fader: Ramp::new(0.0), eq: [ChanEq::new(sr), ChanEq::new(sr)], bal: Ramp::new(0.0), l: vec![0.0; MAX_BLOCK], r: vec![0.0; MAX_BLOCK] }); }
         self.returns.truncate(nret);
         for (c, s) in self.strips.iter_mut().enumerate() {
             let st = snap.strips.get(c).cloned().unwrap_or_default();
@@ -307,9 +400,6 @@ impl Mixer {
         for (g, grp) in self.groups.iter_mut().enumerate() {
             let gs = &snap.groups[g];
             grp.s.set(&gs.bus, nret, sr);
-            grp.eq_r.set(gs.bus.low, gs.bus.mid, gs.bus.high);
-            grp.hp_r.set(if gs.bus.filter > 0.0 { 20.0 * 1000f64.powf(gs.bus.filter / 100.0) } else { 10.0 });
-            grp.lp_r.set(if gs.bus.filter < 0.0 { 20000.0 * (40.0f64 / 20000.0).powf(-gs.bus.filter / 100.0) } else { sr / 2.0 });
             let member_solo = gs.members.iter().any(|&c| snap.strips.get(c).map(|s| s.solo).unwrap_or(false));
             grp.s.mute.set(if if soloing { gs.bus.solo || member_solo } else { !gs.bus.mute } { 1.0 } else { 0.0 });
             take(&mut grp.s.inserts, &gs.bus.inserts, &mut pool, 30.0);
@@ -317,15 +407,19 @@ impl Mixer {
         for (r, ret) in self.returns.iter_mut().enumerate() {
             let st = &snap.returns[r];
             ret.fader.set(if st.mute { 0.0 } else { fader_gain(st.fader) });
+            for eq in ret.eq.iter_mut() { eq.set(true, 120.0, st.lf.clamp(-18.0, 18.0), 1000.0, 0.0, 0.7, 8000.0, st.hf.clamp(-18.0, 18.0)); }
+            ret.bal.set((st.bal / 100.0) as f32);
             take(&mut ret.inserts, &st.inserts, &mut pool, 100.0);
         }
         self.master.set(fader_gain(snap.master.fader));
+        self.chain.set(&snap.master);
         if !self.applied {
             // The first settings are where it starts, not somewhere to glide to.
             self.applied = true;
             for s in self.strips.iter_mut() { s.settle(); }
-            for r in self.returns.iter_mut() { r.fader.settle(); }
+            for r in self.returns.iter_mut() { r.fader.settle(); r.bal.settle(); }
             self.master.settle();
+            self.chain.settle();
         }
         self.state = snap.clone();
         pool.into_values().collect()
@@ -362,8 +456,10 @@ impl Mixer {
             }
             let (l, r) = (&mut s.l[..n], &mut s.r[..n]);
             l.copy_from_slice(&x[..n]);
+            if s.sign < 0.0 { l.iter_mut().for_each(|x| *x = -*x); }
+            if s.locut { s.lc.run(l); }
             s.trim.apply(l);
-            if s.comp_on { s.comp.run(l, None); s.makeup.apply(l); } else { s.makeup.settle(); }
+            if s.comp_on { s.comp.run(l, None); s.makeup.apply(l); Meters::hold(&meters.gr[c], s.comp.gr()); } else { s.makeup.settle(); s.comp.relax(); }
             s.eq.run(l);
             if s.filter_on { s.hp.run(l); s.lp.run(l); }
             // Inserts, Pro Tools' place for them: after the channel's own processing, before the
@@ -401,16 +497,16 @@ impl Mixer {
         }
         // Group buses: the summed members through a whole strip, in stereo, then to the master.
         for (gi, grp) in self.groups.iter_mut().enumerate() {
-            let Group { s, eq_r, hp_r, lp_r } = grp;
+            let s = &mut grp.s;
             let (l, r) = (&mut s.l[..n], &mut s.r[..n]);
+            if s.sign < 0.0 { l.iter_mut().chain(r.iter_mut()).for_each(|x| *x = -*x); }
+            if s.locut { s.lc.run(l); s.lc_r.run(r); }
             for k in 0..n { let g = s.trim.at(k, n); l[k] *= g; r[k] *= g; }
             s.trim.settle();
-            if s.comp_on { s.comp.run(l, Some(r)); for k in 0..n { let g = s.makeup.at(k, n); l[k] *= g; r[k] *= g; } }
+            if s.comp_on { s.comp.run(l, Some(r)); for k in 0..n { let g = s.makeup.at(k, n); l[k] *= g; r[k] *= g; } Meters::hold(&meters.group_gr[gi], s.comp.gr()); } else { s.comp.relax(); }
             s.makeup.settle();
-            // Both sides' EQ glide together: the right one copies the left's gains.
-            eq_r.gains = s.eq.gains;
-            s.eq.run(l); eq_r.run(r);
-            if s.filter_on { s.hp.run(l); s.lp.run(l); hp_r.run(r); lp_r.run(r); }
+            s.eq.run(l); s.eq_r.run(r);
+            if s.filter_on { s.hp.run(l); s.lp.run(l); s.hp_r.run(r); s.lp_r.run(r); }
             for ins in s.inserts.iter_mut() { ins.process(l, r); }
             for k in 0..n { let g = s.fader.at(k, n); l[k] *= g; r[k] *= g; }
             s.fader.settle();
@@ -434,16 +530,52 @@ impl Mixer {
         for (ri, ret) in self.returns.iter_mut().enumerate() {
             let (l, r) = (&mut ret.l[..n], &mut ret.r[..n]);
             for ins in ret.inserts.iter_mut() { ins.process(l, r); }
+            ret.eq[0].run(l); ret.eq[1].run(r);
             Meters::hold(&meters.returns[ri], peak(l).max(peak(r)));
-            for k in 0..n { let g = ret.fader.at(k, n); out_l[k] += l[k] * g; out_r[k] += r[k] * g; }
-            ret.fader.settle();
+            let (b0, b1) = (ret.bal.cur, ret.bal.target);
+            for k in 0..n {
+                let g = ret.fader.at(k, n);
+                let (gl, gr) = balance(b0 + (b1 - b0) * (k + 1) as f32 / n as f32);
+                out_l[k] += l[k] * g * gl; out_r[k] += r[k] * g * gr;
+            }
+            ret.fader.settle(); ret.bal.settle();
+        }
+        // The master chain: input (trim, high-pass, drive), EQ, bus compressor, image, the fader,
+        // then the limiter and its output gain.
+        let ch = &mut self.chain;
+        ramp2(&mut ch.trim, out_l, out_r);
+        if ch.st.in_on {
+            if ch.st.hpf > 21.0 { ch.hpf[0].run(out_l); ch.hpf[1].run(out_r); }
+            let d = (ch.st.drive / 100.0) as f32;
+            drive(out_l, d); drive(out_r, d);
+        }
+        ch.eq[0].run(out_l); ch.eq[1].run(out_r);
+        if ch.st.comp_on && (ch.st.thresh < -0.01 || ch.comp.gr() > 0.0) {
+            ch.comp.run(out_l, Some(&mut *out_r));
+            Meters::hold(&meters.master_gr, ch.comp.gr());
+        } else { ch.comp.relax(); }
+        ramp2(&mut ch.makeup, out_l, out_r);
+        if !(ch.width.cur == 1.0 && ch.width.target == 1.0) {
+            for k in 0..n {
+                let w = ch.width.at(k, n);
+                let (m, d) = ((out_l[k] + out_r[k]) * 0.5, (out_l[k] - out_r[k]) * 0.5 * w);
+                out_l[k] = m + d; out_r[k] = m - d;
+            }
+            ch.width.settle();
         }
         for k in 0..n { let g = self.master.at(k, n); out_l[k] *= g; out_r[k] *= g; }
         self.master.settle();
-        self.limiter.run(out_l, out_r);
+        ramp2(&mut ch.out, out_l, out_r);
+        if ch.st.limit_on { ch.limiter.run(out_l, out_r); }
         // Never past full scale, whatever got through: the output is a device, not a mix bus.
         for x in out_l.iter_mut().chain(out_r.iter_mut()) { *x = x.clamp(-1.0, 1.0); }
-        Meters::hold(&meters.master, peak(out_l).max(peak(out_r)));
+        let (pl, pr) = (peak(out_l), peak(out_r));
+        Meters::hold(&meters.master, pl.max(pr));
+        Meters::hold(&meters.lr[0], pl); Meters::hold(&meters.lr[1], pr);
+        let rms = |b: &[f32]| (b.iter().map(|x| x * x).sum::<f32>() / b.len().max(1) as f32).sqrt();
+        Meters::hold(&meters.vu[0], rms(out_l)); Meters::hold(&meters.vu[1], rms(out_r));
+        ch.loud.run(out_l, out_r);
+        meters.lufs.store(ch.loud.lufs.to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -456,8 +588,10 @@ fn stereo_pair(s: &mut Strip, returns: &mut [Return], meters: &Meters, a: usize,
     let (l, r) = (&mut s.l[..n], &mut s.r[..n]);
     l.copy_from_slice(&x[..n]);
     match y { Some(y) => r.copy_from_slice(&y[..n]), None => r.fill(0.0) }
+    if s.sign < 0.0 { l.iter_mut().chain(r.iter_mut()).for_each(|x| *x = -*x); }
+    if s.locut { s.lc.run(l); s.lc_r.run(r); }
     ramp2(&mut s.trim, l, r);
-    if s.comp_on { s.comp.run(l, Some(&mut *r)); ramp2(&mut s.makeup, l, r); } else { s.makeup.settle(); }
+    if s.comp_on { s.comp.run(l, Some(&mut *r)); ramp2(&mut s.makeup, l, r); Meters::hold(&meters.gr[a], s.comp.gr()); } else { s.makeup.settle(); s.comp.relax(); }
     s.eq.run(l); s.eq_r.run(r);
     if s.filter_on { s.hp.run(l); s.lp.run(l); s.hp_r.run(r); s.lp_r.run(r); }
     for ins in s.inserts.iter_mut() { ins.process(l, r); }

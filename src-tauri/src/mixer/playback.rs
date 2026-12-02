@@ -38,7 +38,7 @@ pub struct Engine {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Status { pub position: f64, pub playing: bool, pub ended: bool, pub strips: Vec<f32>, pub returns: Vec<f32>, pub groups: Vec<f32>, pub master: f32 }
+pub struct Status { pub position: f64, pub playing: bool, pub ended: bool, pub strips: Vec<f32>, pub returns: Vec<f32>, pub groups: Vec<f32>, pub master: f32, #[serde(flatten)] pub extra: super::Extra }
 
 fn decode(raw: &[u8], frames: usize, s: &Session, live: &[usize], out: &mut [f32]) {
     let ba = s.block_align as usize;
@@ -123,10 +123,10 @@ impl Engine {
 
     pub fn status(&self) -> Status {
         let nret = self.snap.returns.len();
-        let (strips, returns, groups, master) = self.mixer.lock().unwrap().meters.read(nret, self.snap.groups.len());
+        let (strips, returns, groups, master, extra) = { let m = self.mixer.lock().unwrap(); let (a, b, c, d) = m.meters.read(nret, self.snap.groups.len()); (a, b, c, d, m.meters.extra(self.snap.groups.len())) };
         let ended = self.shared.ended.swap(false, Ordering::Relaxed);
         if ended { self.shared.playing.store(false, Ordering::Relaxed); }
-        Status { position: self.position(), playing: self.shared.playing.load(Ordering::Relaxed), ended, strips, returns, groups, master }
+        Status { position: self.position(), playing: self.shared.playing.load(Ordering::Relaxed), ended, strips, returns, groups, master, extra }
     }
 
     /// Play from `from` seconds, through the default output device.
