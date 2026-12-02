@@ -675,6 +675,10 @@ function Downloads() {
   // One button: the installer for this computer when there is one, else the releases page.
   const mac = /Mac/.test(navigator.platform);
   const url = links ? (mac ? links.mac : links.win) : undefined;
-  return <Button label={url ? 'Get the app' : 'App (soon)'} variant="secondary" onPress={go(url)} tip="The desktop app for macOS and Windows" />;
+  // The Mac build is signed and notarised; the Windows one isn't signed yet, so SmartScreen warns once.
+  const tip = !url ? 'The desktop app for macOS and Windows'
+    : mac ? 'The desktop app for macOS: signed and notarised by Apple'
+    : 'The desktop app for Windows. It isn’t signed yet, so Windows may warn the first time: choose More info, then Run anyway';
+  return <Button label={url ? 'Get the app' : 'App (soon)'} variant="secondary" onPress={go(url)} tip={tip} />;
 }
 
