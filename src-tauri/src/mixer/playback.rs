@@ -294,13 +294,14 @@ mod tests {
         if let (Some(au), Some(&c)) = (&au, live.first()) {
             strips[c].inserts.push(InsertState { id: "au1".into(), kind: "au".into(), plugin: au.id.clone(), name: au.name.clone(), vendor: au.vendor.clone(), ..Default::default() });
         }
-        let snap = Snapshot { strips, returns: vec![ReturnState { name: "Reverb".into(), inserts: vec![b("rv", "reverb")], ..Default::default() }, ReturnState { name: "Delay".into(), inserts: vec![b("dl", "delay")], ..Default::default() }], master: MasterState::default(), groups: vec![] };
+        let snap = Snapshot { strips, returns: vec![ReturnState { name: "Reverb".into(), inserts: vec![b("rv", "reverb")], ..Default::default() }, ReturnState { name: "Delay".into(), inserts: vec![b("dl", "delay")], ..Default::default() }], master: MasterState::default(), groups: vec![crate::mixer::GroupState { id: "g".into(), name: "Drums".into(), hue: 1, members: live.iter().take(6).copied().collect(), folded: false, bus: StripState { comp: 30.0, sends: vec![10.0, 0.0], ..Default::default() } }] };
         let failed = e.apply(snap);
         assert!(failed.is_empty(), "{failed:?}");
         let from = (s.duration / 2.0).max(0.0);
         let out = e.render(from, 10.0).expect("render");
         let peak = out.iter().fold(0f32, |m, x| m.max(x.abs()));
         let rms = (out.iter().map(|x| x * x).sum::<f32>() / out.len() as f32).sqrt();
+        eprintln!("clipped samples: {}", out.iter().filter(|x| x.abs() >= 0.999).count());
         eprintln!("10 s from {from:.0} s: peak {:.2} dBFS, rms {:.1} dBFS, AU state {} bytes", 20.0 * peak.log10(), 20.0 * rms.log10(), e.states().get("au1").map(|s| s.len()).unwrap_or(0));
         assert!(out.iter().all(|x| x.is_finite()));
         assert!(peak > 0.001 && peak <= 1.05);

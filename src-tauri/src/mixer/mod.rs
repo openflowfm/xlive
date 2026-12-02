@@ -205,7 +205,7 @@ pub struct Mixer {
     /// Which group bus each channel feeds, if any.
     route: Vec<Option<usize>>,
     master: Ramp,
-    limiter: Compressor,
+    limiter: Limiter,
     pub meters: Arc<Meters>,
     state: Snapshot,
     applied: bool,
@@ -217,7 +217,7 @@ impl Mixer {
         Mixer {
             sr, live, strips, returns: vec![], groups: vec![], route: vec![None; channels], master: Ramp::new(1.0),
             // A brick-wall-ish safety net: summing 32 channels at unity clips easily.
-            limiter: Compressor::new(sr, -1.0, 0.0, 20.0, 0.002, 0.12),
+            limiter: Limiter::new(sr, -1.0, 6.0, 0.12),
             meters: Arc::new(Meters::new(channels)),
             state: Snapshot::default(),
             applied: false,
@@ -392,7 +392,9 @@ impl Mixer {
         }
         for k in 0..n { let g = self.master.at(k, n); out_l[k] *= g; out_r[k] *= g; }
         self.master.settle();
-        self.limiter.run(out_l, Some(out_r));
+        self.limiter.run(out_l, out_r);
+        // Never past full scale, whatever got through: the output is a device, not a mix bus.
+        for x in out_l.iter_mut().chain(out_r.iter_mut()) { *x = x.clamp(-1.0, 1.0); }
         Meters::hold(&meters.master, peak(out_l).max(peak(out_r)));
     }
 }
@@ -436,8 +438,8 @@ mod tests {
         let x = vec![0.25f32; MAX_BLOCK];
         let (mut l, mut r) = (vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]);
         for _ in 0..20 { m.process(&[&x], &mut l, &mut r); }
-        // The limiter's automatic makeup (as the Web Audio compressor has it) lifts it 0.57 dB.
-        let want = 0.25 * std::f32::consts::FRAC_1_SQRT_2 * db_gain(0.57) as f32;
+        // Under the limiter's ceiling it passes untouched (6 ms later).
+        let want = 0.25 * std::f32::consts::FRAC_1_SQRT_2;
         assert!((l[100] - want).abs() < 0.002, "{} vs {want}", l[100]);
         assert!((l[100] - r[100]).abs() < 1e-5);
     }

@@ -350,3 +350,30 @@ mod tests {
         assert!(p < 0.5 && p > 0.05, "{p}");
     }
 }
+
+/// The master's safety net: a look-ahead brick wall at `ceiling`. The gain each sample will need
+/// is known 6 ms before it's heard; the gain glides down over that time and back up slowly.
+pub struct Limiter { ceiling: f32, need: Vec<f32>, delay: [Vec<f32>; 2], at: usize, g: f32, att: f32, rel: f32 }
+impl Limiter {
+    pub fn new(sr: f64, ceiling_db: f64, ms: f64, release: f64) -> Self {
+        let n = ((ms / 1000.0) * sr).round().max(1.0) as usize;
+        Limiter {
+            ceiling: db_gain(ceiling_db) as f32, need: vec![1.0; n], delay: [vec![0.0; n], vec![0.0; n]], at: 0, g: 1.0,
+            // Down in about a fifth of the look-ahead (so it's there in time), up over `release`.
+            att: (-1.0 / (n as f64 / 5.0)).exp() as f32, rel: (-1.0 / (release * sr)).exp() as f32,
+        }
+    }
+    pub fn run(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let n = self.need.len();
+        for i in 0..l.len() {
+            let p = l[i].abs().max(r[i].abs());
+            self.need[self.at] = if p > self.ceiling { self.ceiling / p } else { 1.0 };
+            let want = self.need.iter().fold(1.0f32, |m, &x| m.min(x));
+            let c = if want < self.g { self.att } else { self.rel };
+            self.g = want + c * (self.g - want);
+            let (dl, dr) = (std::mem::replace(&mut self.delay[0][self.at], l[i]), std::mem::replace(&mut self.delay[1][self.at], r[i]));
+            l[i] = dl * self.g; r[i] = dr * self.g;
+            self.at = (self.at + 1) % n;
+        }
+    }
+}

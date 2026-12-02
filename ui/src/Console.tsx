@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Fader, Knob, Popover, SearchField, StatusDot, Surface, Text } from '@satoramoto/zen';
 import {
   BUILTINS, MAX_RETURNS, SLOTS, builtin, faderDb, letter, uid,
-  type BuiltinId, type InsertState, type MasterState, type MixEngine, type ReturnState, type StripState,
+  type BuiltinId, type GroupState, type InsertState, type MasterState, type MixEngine, type ReturnState, type StripState,
 } from './audio/mix';
 import { plugins, type PluginInfo } from './audio/native';
 import { hms } from './engine/core.js';
@@ -58,7 +58,7 @@ export function Transport({ engine, markers, duration }: { engine: MixEngine | n
 }
 
 function useMeters(engine: MixEngine | null) {
-  const empty = { strips: [] as number[], returns: [] as number[], master: 0 };
+  const empty = { strips: [] as number[], returns: [] as number[], groups: [] as number[], master: 0 };
   const [m, setM] = useState(empty);
   useEffect(() => {
     if (!engine) return;
@@ -67,7 +67,7 @@ function useMeters(engine: MixEngine | null) {
     const id = window.setInterval(() => {
       if (!engine.player.isPlaying) return setM(empty);
       const l = engine.levels();
-      setM({ strips: l.strips.map(scale), returns: l.returns.map(scale), master: scale(l.master) });
+      setM({ strips: l.strips.map(scale), returns: l.returns.map(scale), groups: (l.groups ?? []).map(scale), master: scale(l.master) });
     }, 60);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -248,9 +248,17 @@ function Inserts({ engine, list, rows, onReturn, hue, onChange }: { engine: MixE
 // ---------------------------------------------------------------- strips
 
 /** One input module, top to bottom as on a Tascam Model 16 (with Pro Tools' inserts on top): inserts, trim, EQ and the one-knob comp, sends, pan, mute/solo, the fader with its meter beside it, label. */
-function Strip({ engine, c, x, rows, returns, level, set }: { engine: MixEngine; c: number; x: StripState; rows: number; returns: ReturnState[]; level: number; set(p: Partial<StripState>): void }) {
+/** A group's bus, shown as a strip of its own: its name and the fold on the scribble strip. */
+interface BusOf { g: GroupState; onName(name: string): void; onFold(): void }
+
+function Strip({ engine, c, x, rows, returns, level, set, bus, selected, onSelect }: {
+  engine: MixEngine; c: number; x: StripState; rows: number; returns: ReturnState[]; level: number; set(p: Partial<StripState>): void;
+  bus?: BusOf; selected?: boolean; onSelect?(e: React.MouseEvent): void;
+}) {
+  const who = bus ? `${bus.g.name || 'Group'} bus` : `channel ${c + 1}`;
   return (
-    <Surface layer="raised" border className="xl-strip" data-muted={x.mute || undefined}>
+    <Surface layer="raised" border className={bus ? 'xl-strip xl-strip-group' : 'xl-strip'} data-muted={x.mute || undefined} data-hue={bus?.g.hue}
+      data-selected={selected || undefined}>
       <Inserts engine={engine} list={x.inserts} rows={rows} onReturn={false} hue={2} onChange={(inserts) => set({ inserts })} />
       <div className="xl-sec">
         <K label="Gain" value={x.trim} min={-24} max={24} step={0.5} center text={signed(x.trim)} onChange={(v) => set({ trim: v })} />
@@ -273,18 +281,28 @@ function Strip({ engine, c, x, rows, returns, level, set }: { engine: MixEngine;
         <K label="Pan" value={x.pan} min={-100} max={100} step={2} center text={x.pan === 0 ? 'C' : x.pan < 0 ? `L${-x.pan}` : `R${x.pan}`} onChange={(v) => set({ pan: v })} />
       </div>
       <div className="xl-strip-ms">
-        <Button label="M" size="icon" on={x.mute} pressed={x.mute} name={`Mute channel ${c + 1}`} onPress={() => set({ mute: !x.mute })} />
-        <Button label="S" size="icon" on={x.solo} pressed={x.solo} hue="t" name={`Solo channel ${c + 1}`} onPress={() => set({ solo: !x.solo })} />
+        <Button label="M" size="icon" on={x.mute} pressed={x.mute} name={`Mute ${who}`} onPress={() => set({ mute: !x.mute })} />
+        <Button label="S" size="icon" on={x.solo} pressed={x.solo} hue="t" name={`Solo ${who}`} onPress={() => set({ solo: !x.solo })} />
       </div>
       <div className="xl-strip-fader">
-        <Fader name={`${x.name || `Channel ${c + 1}`} level`} value={faderDb(x.fader)} level={x.fader} meter={level} kind="part" fillHeight onlevel={(v) => set({ fader: v })} />
-        <VU value={level} label={`Channel ${c + 1} level`} />
+        <Fader name={`${bus ? who : x.name || `Channel ${c + 1}`} level`} value={faderDb(x.fader)} level={x.fader} meter={level} kind={bus ? 'group' : 'part'} fillHeight onlevel={(v) => set({ fader: v })} />
+        <VU value={level} label={`${who} level`} />
       </div>
-      <Surface as="label" material="screen" className="xl-scribble" title="Name this track">
-        <Text role="caption" tabular>{c + 1}</Text>
-        <input value={x.name} placeholder={`Ch ${c + 1}`} spellCheck={false} aria-label={`Name for channel ${c + 1}`}
-          onChange={(e) => set({ name: e.target.value })} />
-      </Surface>
+      {bus ? (
+        <Surface as="label" material="screen" className="xl-scribble" title="Name this group">
+          <button type="button" className="xl-fold" aria-expanded={!bus.g.folded} title={bus.g.folded ? 'Show its channels' : 'Fold to the bus'} onClick={(e) => { e.preventDefault(); bus.onFold(); }}>
+            {bus.g.folded ? '▸' : '▾'}
+          </button>
+          <input value={bus.g.name} placeholder="Group" spellCheck={false} aria-label="Group name" onChange={(e) => bus.onName(e.target.value)} />
+        </Surface>
+      ) : (
+        <Surface as="label" material="screen" className="xl-scribble" title="Name this track">
+          <button type="button" className="xl-chnum" aria-pressed={!!selected} title="Select (⇧ a range, ⌘ more); ⌘G groups the selection"
+            onClick={(e) => { e.preventDefault(); onSelect?.(e); }}>{c + 1}</button>
+          <input value={x.name} placeholder={`Ch ${c + 1}`} spellCheck={false} aria-label={`Name for channel ${c + 1}`}
+            onChange={(e) => set({ name: e.target.value })} />
+        </Surface>
+      )}
     </Surface>
   );
 }
@@ -343,14 +361,79 @@ export function ConsoleView({ engine, live, onChange, onName }: { engine: MixEng
   const set = (c: number) => (p: Partial<StripState>) => { engine.set(c, p); if ('name' in p) onName(c, p.name ?? ''); changed(); };
   const setR = (r: number) => (p: Partial<ReturnState>) => { engine.setReturn(r, p); changed(); };
   const setM = (p: Partial<MasterState>) => { engine.setMaster(p); changed(); };
+  const setG = (g: number) => (p: Parameters<MixEngine['setGroup']>[1]) => { engine.setGroup(g, p); changed(); };
+
+  // Selecting channels to group them: click a channel number, ⇧ for a range, ⌘ to add one.
+  const [sel, setSel] = useState<number[]>([]);
+  const anchor = useRef<number | null>(null);
+  const select = (c: number, e: React.MouseEvent) => {
+    if (e.shiftKey && anchor.current !== null) {
+      const [a, b] = [live.indexOf(anchor.current), live.indexOf(c)].sort((x, y) => x - y);
+      setSel(live.slice(a, b + 1));
+    } else if (e.metaKey || e.ctrlKey) setSel((s) => (s.includes(c) ? s.filter((x) => x !== c) : [...s, c]));
+    else setSel((s) => (s.length === 1 && s[0] === c ? [] : [c]));
+    anchor.current = c;
+  };
+  const groupSel = () => { if (!sel.length) return; engine.group(sel); setSel([]); changed(); };
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.closest('input,textarea,[contenteditable]')) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'g' && sel.length) { e.preventDefault(); groupSel(); }
+      if (e.key === 'Escape') setSel([]);
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  });
+
   // One more slot than the fullest strip has, so there's always somewhere to add one.
-  const used = Math.max(0, ...live.map((c) => engine.strips[c].inserts.length), ...engine.returns.map((r) => r.inserts.length));
+  const used = Math.max(0, ...live.map((c) => engine.strips[c].inserts.length), ...engine.returns.map((r) => r.inserts.length), ...engine.groups.map((g) => g.bus.inserts.length));
   const rows = clamp(used + 1, 1, SLOTS);
+  const strip = (c: number) => (
+    <Strip key={c} engine={engine} c={c} x={engine.strips[c]} rows={rows} returns={engine.returns} level={meters.strips[c] ?? 0} set={set(c)}
+      selected={sel.includes(c)} onSelect={(e) => select(c, e)} />
+  );
+
+  // Strips in channel order; a group stands where its first member would, its bus first, then its
+  // members under one coloured bar (or the bus alone when folded), as in Ableton.
+  const groupOf = new Map<number, number>();
+  engine.groups.forEach((g, i) => g.members.forEach((c) => { if (!groupOf.has(c)) groupOf.set(c, i); }));
+  const shown = new Set<number>();
+  const blocks: React.ReactNode[] = [];
+  for (const c of live) {
+    const gi = groupOf.get(c);
+    if (gi === undefined) { blocks.push(strip(c)); continue; }
+    if (shown.has(gi)) continue;
+    shown.add(gi);
+    const g = engine.groups[gi], members = g.members.filter((m) => live.includes(m));
+    blocks.push(
+      <div key={g.id} className="xl-group" data-hue={g.hue} data-folded={g.folded || undefined} role="group" aria-label={`${g.name || 'Group'}, ${members.length} channels`}>
+        <div className="xl-group-bar">
+          <button type="button" className="xl-group-name" aria-expanded={!g.folded} onClick={() => setG(gi)({ folded: !g.folded })}
+            title={g.folded ? 'Show its channels' : 'Fold to the bus'}>{g.folded ? '▸' : '▾'} {g.name || 'Group'}</button>
+          {!g.folded && <span className="xl-group-count">{members.length} ch</span>}
+          <button type="button" className="xl-group-x" title="Ungroup (the channels stay as they are)" aria-label={`Ungroup ${g.name}`}
+            onClick={() => { engine.ungroup(gi); changed(); }}>×</button>
+        </div>
+        <div className="xl-group-strips">
+          <Strip engine={engine} c={-1} x={g.bus} rows={rows} returns={engine.returns} level={meters.groups[gi] ?? 0}
+            set={(p) => setG(gi)({ bus: p })}
+            bus={{ g, onName: (name) => setG(gi)({ name }), onFold: () => setG(gi)({ folded: !g.folded }) }} />
+          {!g.folded && members.map(strip)}
+        </div>
+      </div>,
+    );
+  }
+
   return (
-    <div className="xl-console">
-      <div className="xl-strips">
-        {live.map((c) => <Strip key={c} engine={engine} c={c} x={engine.strips[c]} rows={rows} returns={engine.returns} level={meters.strips[c] ?? 0} set={set(c)} />)}
-      </div>
+    <div className="xl-console" data-grouped={engine.groups.length ? true : undefined}>
+      <div className="xl-strips">{blocks}</div>
+      {sel.length > 0 && (
+        <Surface layer="float" border className="xl-selbar" role="toolbar" aria-label="Selected channels">
+          <Text role="caption" tone="secondary">{sel.length} selected</Text>
+          <Button label={`Group ${sel.length}`} variant="primary" onPress={groupSel} tip="⌘G" />
+          <Button label="Clear" variant="quiet" onPress={() => setSel([])} tip="Esc" />
+        </Surface>
+      )}
       <div className="xl-bus">
         {engine.returns.map((x, r) => (
           <Return key={r} engine={engine} r={r} x={x} rows={rows} level={meters.returns[r] ?? 0} count={engine.returns.length} set={setR(r)}
@@ -364,4 +447,3 @@ export function ConsoleView({ engine, live, onChange, onName }: { engine: MixEng
     </div>
   );
 }
-
