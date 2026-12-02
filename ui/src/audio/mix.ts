@@ -158,7 +158,9 @@ export interface Levels {
   strips: number[]; returns: number[]; groups: number[]; master: number;
   /** Compressor gain reduction (dB) per channel and group bus; the master's two sides (peak and
    *  RMS for the VUs), its bus compressor's reduction, and momentary loudness (LUFS). */
-  gr?: number[]; groupGr?: number[]; lr?: [number, number]; vu?: [number, number]; masterGr?: number; lufs?: number;
+  gr?: number[]; groupGr?: number[];
+  /** How hard each EQ band (LF, MF, HF) is working, 0–1, per channel and group bus. */
+  eq?: [number, number, number][]; groupEq?: [number, number, number][]; lr?: [number, number]; vu?: [number, number]; masterGr?: number; lufs?: number;
 }
 
 /** What the transport needs from a console's player. */

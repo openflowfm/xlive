@@ -329,9 +329,13 @@ impl Delay {
 }
 
 /// A channel's EQ, after the 88R's: LF shelf, MF peak with its Q, HF shelf; out of circuit when off.
-pub struct ChanEq { lf: Biquad, mf: Biquad, hf: Biquad, pub on: bool }
+pub struct ChanEq {
+    lf: Biquad, mf: Biquad, hf: Biquad, pub on: bool,
+    /// Each band's energy in and out since last asked: how far it moved the level, for the glow.
+    diff: [f64; 3], inn: [f64; 3], energy: f64,
+}
 impl ChanEq {
-    pub fn new(sr: f64) -> Self { ChanEq { lf: Biquad::new(Kind::LowShelf, 100.0, 0.707, sr), mf: Biquad::new(Kind::Peaking, 1200.0, 0.7, sr), hf: Biquad::new(Kind::HighShelf, 8000.0, 0.707, sr), on: true } }
+    pub fn new(sr: f64) -> Self { ChanEq { lf: Biquad::new(Kind::LowShelf, 100.0, 0.707, sr), mf: Biquad::new(Kind::Peaking, 1200.0, 0.7, sr), hf: Biquad::new(Kind::HighShelf, 8000.0, 0.707, sr), on: true, diff: [0.0; 3], inn: [0.0; 3], energy: 0.0 } }
     #[allow(clippy::too_many_arguments)]
     pub fn set(&mut self, on: bool, lf_f: f64, lf: f64, mf_f: f64, mf: f64, mf_q: f64, hf_f: f64, hf: f64) {
         self.on = on;
@@ -342,11 +346,28 @@ impl ChanEq {
         let flat = |b: &Biquad| b.gain.abs() < 1e-6;
         for x in buf.iter_mut() {
             let mut y = *x as f64;
-            if !flat(&self.lf) { y = self.lf.tick(y); }
-            if !flat(&self.mf) { y = self.mf.tick(y); }
-            if !flat(&self.hf) { y = self.hf.tick(y); }
+            self.energy += y * y;
+            for (i, b) in [&mut self.lf, &mut self.mf, &mut self.hf].into_iter().enumerate() {
+                if b.gain.abs() < 1e-6 { continue; }
+                let z = b.tick(y);
+                self.inn[i] += y * y;
+                self.diff[i] += z * z;
+                y = z;
+            }
             *x = y as f32;
         }
+        let _ = flat;
+    }
+    /// Each band's engagement since last asked, 0–1: how many dB it moved the level by (12 dB is
+    /// full), so a boost that finds nothing in its range stays dark and a cut glows as much.
+    pub fn activity(&mut self) -> [f32; 3] {
+        let quiet = self.energy < 1e-7;
+        let a = std::array::from_fn(|i| {
+            if quiet || self.inn[i] < 1e-12 || self.diff[i] < 1e-12 { return 0.0; }
+            ((10.0 * (self.diff[i] / self.inn[i]).log10()).abs() / 12.0).min(1.0) as f32
+        });
+        self.diff = [0.0; 3]; self.inn = [0.0; 3]; self.energy = 0.0;
+        a
     }
 }
 
@@ -453,6 +474,19 @@ mod tests {
         let db = |x: f32| 20.0 * (x / (0.5 * std::f32::consts::FRAC_1_SQRT_2)).log10();
         assert!((db(rms(&lo[24000..])) - 6.0).abs() < 0.5, "{}", db(rms(&lo[24000..])));
         assert!(db(rms(&hi[24000..])).abs() < 0.3);
+    }
+
+    #[test]
+    fn a_band_glows_only_when_it_has_something_to_work_on() {
+        let sr = 48000.0;
+        let mut eq = ChanEq::new(sr);
+        eq.set(true, 100.0, 12.0, 1000.0, 0.0, 0.7, 8000.0, 0.0);
+        let mut lo = sine(50.0, sr, 24000); eq.run(&mut lo);
+        let a = eq.activity();
+        assert!(a[0] > 0.5, "{a:?}");
+        let mut hi = sine(6000.0, sr, 24000); eq.run(&mut hi);
+        let b = eq.activity();
+        assert!(b[0] < 0.1, "{b:?}");
     }
 
     #[test]

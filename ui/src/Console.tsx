@@ -6,6 +6,7 @@ import {
 } from './audio/mix';
 import { plugins, type PluginInfo } from './audio/native';
 import { hms } from './engine/core.js';
+import './knobs.css';
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const signed = (v: number, d = 1) => `${v > 0 ? '+' : ''}${v.toFixed(d)}`;
@@ -61,10 +62,12 @@ interface Meter {
   strips: number[]; returns: number[]; groups: number[]; master: number;
   /** Gain reduction in dB, per channel and group bus, and the master's. */
   gr: number[]; groupGr: number[]; masterGr: number;
+  /** EQ bands' engagement (LF, MF, HF), 0–1, per channel and group bus (none from the browser). */
+  eq: [number, number, number][]; groupEq: [number, number, number][];
   /** The master's sides on the meter scale, their RMS (linear) for the VUs, and LUFS. */
   lr: [number, number]; vu: [number, number]; lufs: number;
 }
-const EMPTY: Meter = { strips: [], returns: [], groups: [], master: 0, gr: [], groupGr: [], masterGr: 0, lr: [0, 0], vu: [0, 0], lufs: -70 };
+const EMPTY: Meter = { strips: [], returns: [], groups: [], master: 0, gr: [], groupGr: [], masterGr: 0, eq: [], groupEq: [], lr: [0, 0], vu: [0, 0], lufs: -70 };
 
 function useMeters(engine: MixEngine | null) {
   const [m, setM] = useState(EMPTY);
@@ -77,7 +80,7 @@ function useMeters(engine: MixEngine | null) {
       const l = engine.levels();
       setM({
         strips: l.strips.map(scale), returns: l.returns.map(scale), groups: (l.groups ?? []).map(scale), master: scale(l.master),
-        gr: l.gr ?? [], groupGr: l.groupGr ?? [], masterGr: l.masterGr ?? 0,
+        gr: l.gr ?? [], groupGr: l.groupGr ?? [], masterGr: l.masterGr ?? 0, eq: l.eq ?? [], groupEq: l.groupEq ?? [],
         lr: [scale(l.lr?.[0] ?? l.master), scale(l.lr?.[1] ?? l.master)], vu: l.vu ?? [0, 0], lufs: l.lufs ?? -70,
       });
     }, 60);
@@ -104,13 +107,17 @@ function VU({ value, label }: { value: number; label: string }) {
 type Hue = 1 | 2 | 3 | 4 | 5;
 
 /** A knob over a numeric range, stepping by `step` per notch; a click resets a centred one. */
-function K({ label, value, min, max, step, text, center, onChange, hue, size = 'md' }: {
+function K({ label, value, min, max, step, text, center, onChange, hue, size = 'md', glow }: {
   label: string; value: number; min: number; max: number; step: number; text: string; center?: boolean; hue?: Hue; onChange(v: number): void;
   /** lg the main controls (gain, comp, EQ gains), md most, sm a band's frequency, xs its Q. */
   size?: 'lg' | 'md' | 'sm' | 'xs';
+  /** How hard this control is working right now, 0–1: a ring and a soft glow (Serum/Massive-style). */
+  glow?: number;
 }) {
+  const g = glow === undefined ? undefined : clamp(glow, 0, 1);
   return (
-    <span className="xl-k" data-size={size}>
+    <span className="xl-k" data-size={size} data-hue={hue} data-glow={g === undefined ? undefined : true}
+      style={g === undefined ? undefined : ({ '--xl-glow': g.toFixed(3) } as React.CSSProperties)}>
       <Knob label={label} value="" tip={`${label} ${text}`} name={`${label} ${text}`} fraction={(value - min) / (max - min)} origin={center ? 'center' : 'min'} hue={hue}
         onstep={(d) => onChange(clamp(Math.round((value + d * step) / step) * step, min, max))}
         onpress={() => center && onChange(0)} />
@@ -121,10 +128,10 @@ function K({ label, value, min, max, step, text, center, onChange, hue, size = '
 const fmtHz = (f: number) => (f >= 1000 ? `${+(f / 1000).toFixed(f >= 10000 ? 1 : 2)} kHz` : `${Math.round(f)} Hz`);
 
 /** A frequency knob: log travel, so every octave is the same turn. */
-function KF({ label, hz, lo, hi, onChange, hue, size = 'sm' }: { label: string; hz: number; lo: number; hi: number; onChange(hz: number): void; hue?: Hue; size?: 'md' | 'sm' }) {
+function KF({ label, hz, lo, hi, onChange, hue, size = 'sm', glow }: { label: string; hz: number; lo: number; hi: number; onChange(hz: number): void; hue?: Hue; size?: 'md' | 'sm'; glow?: number }) {
   const round = (f: number) => (f >= 1000 ? Math.round(f / 10) * 10 : Math.round(f));
   return (
-    <K label={label} value={Math.log2(clamp(hz, lo, hi))} min={Math.log2(lo)} max={Math.log2(hi)} step={1 / 12} hue={hue} size={size} text={fmtHz(hz)}
+    <K label={label} value={Math.log2(clamp(hz, lo, hi))} min={Math.log2(lo)} max={Math.log2(hi)} step={1 / 12} hue={hue} size={size} glow={glow} text={fmtHz(hz)}
       onChange={(x) => onChange(round(2 ** x))} />
   );
 }
@@ -332,8 +339,10 @@ interface BusOf { g: GroupState; onName(name: string): void; onFold(): void }
  * (IN, DYN, HF, MF, the EQ key, LF, SEND), then pan; under the split STEM, mute and solo, a fader
  * with its meter, and the scribble strip. Pro Tools' insert slots sit on top.
  */
-function Strip({ engine, c, x, rows, returns, level, gr, set, bus, selected, onSelect, pair, stem, onStem }: {
+function Strip({ engine, c, x, rows, returns, level, gr, eq, set, bus, selected, onSelect, pair, stem, onStem }: {
   engine: MixEngine; c: number; x: StripState; rows: number; returns: ReturnState[]; level: number; gr: number; set(p: Partial<StripState>): void;
+  /** How hard each EQ band is working (LF, MF, HF), from the engine; absent, it's judged from the gain and the level. */
+  eq?: [number, number, number];
   bus?: BusOf; selected?: boolean; onSelect?(e: React.MouseEvent): void;
   /** A linked stereo pair: its R channel, R's meter, R's name, and how to name both at once. */
   pair?: StereoPair;
@@ -343,6 +352,11 @@ function Strip({ engine, c, x, rows, returns, level, gr, set, bus, selected, onS
   const nums = pair ? `${c + 1}${pair.r === c + 1 ? '–' : '+'}${pair.r + 1}` : `${c + 1}`;
   const who = bus ? `${bus.g.name || 'Group'} bus` : `channel ${nums}`;
   const eqOn = x.eqOn ?? true;
+  // The knobs' glow: each band by how far it moves the level, the comp by its gain reduction,
+  // the gain and sends by the signal through them.
+  const live = level > 0.02 ? 1 : 0;
+  const band = (i: 0 | 1 | 2, gain: number) => (!eqOn ? 0 : eq ? eq[i] : (Math.abs(gain) / 12) * live);
+  const [gLf, gMf, gHf] = [band(0, x.low), band(1, x.mid), band(2, x.high)];
   return (
     <Surface layer="raised" border className={bus ? 'xl-strip xl-strip-group' : 'xl-strip'} data-muted={x.mute || undefined} data-hue={bus?.g.hue}
       data-selected={selected || undefined} data-stereo={pair ? true : undefined}>
@@ -350,7 +364,7 @@ function Strip({ engine, c, x, rows, returns, level, gr, set, bus, selected, onS
       <div className="xl-knobs">
         <Band name="IN">
           <span className="xl-col">
-            <K label="Gain" value={x.trim} min={-24} max={24} step={0.5} center hue={5} size="lg" text={`${signed(x.trim)} dB`} onChange={(v) => set({ trim: v })} />
+            <K label="Gain" value={x.trim} min={-24} max={24} step={0.5} center hue={5} size="lg" glow={level * 0.8} text={`${signed(x.trim)} dB`} onChange={(v) => set({ trim: v })} />
             <i className="xl-led" data-on={level > 0.02 || undefined} data-hot={level > 0.97 || undefined} title="Signal" />
           </span>
           <span className="xl-col xl-keys">
@@ -360,28 +374,28 @@ function Strip({ engine, c, x, rows, returns, level, gr, set, bus, selected, onS
         </Band>
         <Band name="DYN">
           <GR db={gr} />
-          <K label="Comp" value={x.comp} min={0} max={100} step={2} hue={3} size="lg" text={x.comp ? `${x.comp}` : 'off'} onChange={(v) => set({ comp: v })} />
+          <K label="Comp" value={x.comp} min={0} max={100} step={2} hue={3} size="lg" glow={gr / 12} text={x.comp ? `${x.comp}` : 'off'} onChange={(v) => set({ comp: v })} />
         </Band>
         <Band name="HF" className="xl-eqband" off={!eqOn}>
-          <K label="Gain" value={x.high} min={-18} max={18} step={0.5} center hue={1} size="lg" text={db(x.high)} onChange={(v) => set({ high: v })} />
-          <KF label="kHz" hz={x.hfFreq ?? 8000} lo={1500} hi={18000} hue={1} onChange={(v) => set({ hfFreq: v })} />
+          <K label="Gain" value={x.high} min={-18} max={18} step={0.5} center hue={1} size="lg" glow={gHf} text={db(x.high)} onChange={(v) => set({ high: v })} />
+          <KF label="kHz" hz={x.hfFreq ?? 8000} lo={1500} hi={18000} hue={1} glow={gHf * 0.6} onChange={(v) => set({ hfFreq: v })} />
         </Band>
         <Band name="MF" className="xl-eqband" off={!eqOn}>
-          <K label="Gain" value={x.mid} min={-18} max={18} step={0.5} center hue={1} size="lg" text={db(x.mid)} onChange={(v) => set({ mid: v })} />
+          <K label="Gain" value={x.mid} min={-18} max={18} step={0.5} center hue={1} size="lg" glow={gMf} text={db(x.mid)} onChange={(v) => set({ mid: v })} />
           <span className="xl-col">
-            <KF label="kHz" hz={x.mfFreq ?? 1200} lo={200} hi={8000} hue={1} onChange={(v) => set({ mfFreq: v })} />
+            <KF label="kHz" hz={x.mfFreq ?? 1200} lo={200} hi={8000} hue={1} glow={gMf * 0.6} onChange={(v) => set({ mfFreq: v })} />
             <K label="Q" value={x.mfQ ?? 0.7} min={0.3} max={4} step={0.1} hue={1} size="xs" text={`${(x.mfQ ?? 0.7).toFixed(1)}`} onChange={(v) => set({ mfQ: v })} />
           </span>
         </Band>
         <div className="xl-keys-row"><Key label="EQ" on={eqOn} hue="green" onToggle={(on) => set({ eqOn: on })} tip="EQ in" /></div>
         <Band name="LF" className="xl-eqband" off={!eqOn}>
-          <K label="Gain" value={x.low} min={-18} max={18} step={0.5} center hue={1} size="lg" text={db(x.low)} onChange={(v) => set({ low: v })} />
-          <KF label="Hz" hz={x.lfFreq ?? 100} lo={30} hi={450} hue={1} onChange={(v) => set({ lfFreq: v })} />
+          <K label="Gain" value={x.low} min={-18} max={18} step={0.5} center hue={1} size="lg" glow={gLf} text={db(x.low)} onChange={(v) => set({ low: v })} />
+          <KF label="Hz" hz={x.lfFreq ?? 100} lo={30} hi={450} hue={1} glow={gLf * 0.6} onChange={(v) => set({ lfFreq: v })} />
         </Band>
         {returns.length > 0 && (
           <Band name="SEND" className="xl-sends">
             {returns.map((r, i) => (
-              <K key={i} label={(r.name || letter(i)).slice(0, 4)} value={x.sends[i] ?? 0} min={0} max={100} step={2} hue={hueOf(i)} size="md" text={`→ ${r.name || `Return ${letter(i)}`} ${x.sends[i] ?? 0}`}
+              <K key={i} label={(r.name || letter(i)).slice(0, 4)} value={x.sends[i] ?? 0} min={0} max={100} step={2} hue={hueOf(i)} size="md" glow={level * ((x.sends[i] ?? 0) / 100)} text={`→ ${r.name || `Return ${letter(i)}`} ${x.sends[i] ?? 0}`}
                 onChange={(v) => { const sends = x.sends.slice(); sends[i] = v; set({ sends }); }} />
             ))}
           </Band>
@@ -641,7 +655,7 @@ export function ConsoleView({ engine, live, onChange, onName, stems, onStem, hid
   const strip = (c: number) => {
     const r = rightOf.get(c);
     return (
-      <Strip key={c} engine={engine} c={c} x={engine.strips[c]} rows={rows} returns={engine.returns} level={meters.strips[c] ?? 0} gr={meters.gr[c] ?? 0} set={set(c)}
+      <Strip key={c} engine={engine} c={c} x={engine.strips[c]} rows={rows} returns={engine.returns} level={meters.strips[c] ?? 0} gr={meters.gr[c] ?? 0} eq={meters.eq[c]} set={set(c)}
         selected={sel.includes(c)} onSelect={(e) => select(c, e)}
         stem={stems ? stems.has(c) : undefined} onStem={onStem ? (on) => onStem(r === undefined ? [c] : [c, r], on) : undefined}
         pair={r === undefined ? undefined : { r, level: meters.strips[r] ?? 0, name: engine.strips[r].name, rename: renamePair(c, r) }} />
@@ -670,7 +684,7 @@ export function ConsoleView({ engine, live, onChange, onName, stems, onStem, hid
             onClick={() => { engine.ungroup(gi); changed(); }}>×</button>
         </div>
         <div className="xl-group-strips">
-          <Strip engine={engine} c={-1} x={g.bus} rows={rows} returns={engine.returns} level={meters.groups[gi] ?? 0} gr={meters.groupGr[gi] ?? 0}
+          <Strip engine={engine} c={-1} x={g.bus} rows={rows} returns={engine.returns} level={meters.groups[gi] ?? 0} gr={meters.groupGr[gi] ?? 0} eq={meters.groupEq[gi]}
             set={(p) => setG(gi)({ bus: p })}
             bus={{ g, onName: (name) => setG(gi)({ name }), onFold: () => setG(gi)({ folded: !g.folded }) }} />
           {!g.folded && members.map(strip)}

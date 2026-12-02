@@ -90,7 +90,7 @@ export class NativeConsole implements MixEngine {
       const s = await this.call<Status>('mixer_status');
       const was = this.player.isPlaying;
       this.player.update(s);
-      this.meters = { strips: s.strips, returns: s.returns, groups: s.groups ?? [], master: s.master, gr: s.gr, groupGr: s.groupGr, lr: s.lr, vu: s.vu, masterGr: s.masterGr, lufs: s.lufs };
+      this.meters = { strips: s.strips, returns: s.returns, groups: s.groups ?? [], master: s.master, gr: s.gr, groupGr: s.groupGr, eq: s.eq, groupEq: s.groupEq, lr: s.lr, vu: s.vu, masterGr: s.masterGr, lufs: s.lufs };
       if (was !== this.player.isPlaying) this.onUpdate?.();
     } catch { /* not open yet, or replaced */ }
   }

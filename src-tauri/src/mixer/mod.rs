@@ -188,6 +188,8 @@ pub struct Meters {
     pub strips: Vec<AtomicU32>, pub returns: Vec<AtomicU32>, pub groups: Vec<AtomicU32>, pub master: AtomicU32,
     /// Compressor gain reduction (dB) per channel and per group bus.
     pub gr: Vec<AtomicU32>, pub group_gr: Vec<AtomicU32>,
+    /// How hard each EQ band (LF, MF, HF) is working, 0–1, per channel and group bus.
+    pub eq: Vec<[AtomicU32; 3]>, pub group_eq: Vec<[AtomicU32; 3]>,
     /// The master's two sides (peak), their RMS for the VUs, its bus compressor's reduction, and
     /// momentary loudness (LUFS; set, not held).
     pub lr: [AtomicU32; 2], pub vu: [AtomicU32; 2], pub master_gr: AtomicU32, pub lufs: AtomicU32,
@@ -196,19 +198,21 @@ pub struct Meters {
 /// The meters beyond plain peaks, as the UI reads them.
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub struct Extra { pub gr: Vec<f32>, pub group_gr: Vec<f32>, pub lr: [f32; 2], pub vu: [f32; 2], pub master_gr: f32, pub lufs: f32 }
+pub struct Extra { pub gr: Vec<f32>, pub group_gr: Vec<f32>, pub eq: Vec<[f32; 3]>, pub group_eq: Vec<[f32; 3]>, pub lr: [f32; 2], pub vu: [f32; 2], pub master_gr: f32, pub lufs: f32 }
 
 impl Meters {
     fn new(strips: usize) -> Self {
         let z = |n: usize| (0..n).map(|_| AtomicU32::new(0)).collect::<Vec<_>>();
         Meters {
             strips: z(strips), returns: z(MAX_RETURNS), groups: z(MAX_GROUPS), master: AtomicU32::new(0),
-            gr: z(strips), group_gr: z(MAX_GROUPS), lr: Default::default(), vu: Default::default(), master_gr: AtomicU32::new(0), lufs: AtomicU32::new((-70f32).to_bits()),
+            gr: z(strips), group_gr: z(MAX_GROUPS), eq: (0..strips).map(|_| Default::default()).collect(), group_eq: (0..MAX_GROUPS).map(|_| Default::default()).collect(), lr: Default::default(), vu: Default::default(), master_gr: AtomicU32::new(0), lufs: AtomicU32::new((-70f32).to_bits()),
         }
     }
     pub fn extra(&self, groups: usize) -> Extra {
         Extra {
             gr: self.gr.iter().map(Self::take).collect(), group_gr: self.group_gr.iter().take(groups).map(Self::take).collect(),
+            eq: self.eq.iter().map(|b| [Self::take(&b[0]), Self::take(&b[1]), Self::take(&b[2])]).collect(),
+            group_eq: self.group_eq.iter().take(groups).map(|b| [Self::take(&b[0]), Self::take(&b[1]), Self::take(&b[2])]).collect(),
             lr: [Self::take(&self.lr[0]).min(1.0), Self::take(&self.lr[1]).min(1.0)], vu: [Self::take(&self.vu[0]), Self::take(&self.vu[1])],
             master_gr: Self::take(&self.master_gr), lufs: f32::from_bits(self.lufs.load(Ordering::Relaxed)),
         }
@@ -233,6 +237,9 @@ struct Strip {
     fader: Ramp, mute: Ramp, pan: Ramp, width: Ramp, sends: Vec<Ramp>,
     l: Vec<f32>, r: Vec<f32>,
 }
+
+fn hold3(m: &[AtomicU32; 3], v: [f32; 3]) { for i in 0..3 { Meters::hold(&m[i], v[i]); } }
+fn max3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])] }
 
 /// Gain both sides of a pair by one ramp, so they can never drift apart.
 fn ramp2(g: &mut Ramp, l: &mut [f32], r: &mut [f32]) {
@@ -467,6 +474,7 @@ impl Mixer {
             s.trim.apply(l);
             if s.comp_on { s.comp.run(l, None); s.makeup.apply(l); Meters::hold(&meters.gr[c], s.comp.gr()); } else { s.makeup.settle(); s.comp.relax(); }
             s.eq.run(l);
+            hold3(&meters.eq[c], s.eq.activity());
             if s.filter_on { s.hp.run(l); s.lp.run(l); }
             // Inserts, Pro Tools' place for them: after the channel's own processing, before the
             // fader. The first one turns the mono channel into a stereo pair.
@@ -512,6 +520,7 @@ impl Mixer {
             if s.comp_on { s.comp.run(l, Some(r)); for k in 0..n { let g = s.makeup.at(k, n); l[k] *= g; r[k] *= g; } Meters::hold(&meters.group_gr[gi], s.comp.gr()); } else { s.comp.relax(); }
             s.makeup.settle();
             s.eq.run(l); s.eq_r.run(r);
+            hold3(&meters.group_eq[gi], max3(s.eq.activity(), s.eq_r.activity()));
             if s.filter_on { s.hp.run(l); s.lp.run(l); s.hp_r.run(r); s.lp_r.run(r); }
             for ins in s.inserts.iter_mut() { ins.process(l, r); }
             for k in 0..n { let g = s.fader.at(k, n); l[k] *= g; r[k] *= g; }
@@ -599,6 +608,7 @@ fn stereo_pair(s: &mut Strip, returns: &mut [Return], meters: &Meters, a: usize,
     ramp2(&mut s.trim, l, r);
     if s.comp_on { s.comp.run(l, Some(&mut *r)); ramp2(&mut s.makeup, l, r); Meters::hold(&meters.gr[a], s.comp.gr()); } else { s.makeup.settle(); s.comp.relax(); }
     s.eq.run(l); s.eq_r.run(r);
+    hold3(&meters.eq[a], max3(s.eq.activity(), s.eq_r.activity()));
     if s.filter_on { s.hp.run(l); s.lp.run(l); s.hp_r.run(r); s.lp_r.run(r); }
     for ins in s.inserts.iter_mut() { ins.process(l, r); }
     if !(s.width.cur == 1.0 && s.width.target == 1.0) {
