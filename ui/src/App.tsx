@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Button, Checkbox, Group, Modal, Popover, Segmented, Sheet, Stack, StatusDot, Surface, Text, resolveSkin, useSkin, useSystemMode } from '@satoramoto/zen';
+import { Button, Checkbox, Group, Modal, Popover, Segmented, Select, Sheet, Stack, StatusDot, Surface, Text, resolveSkin, useSkin, useSystemMode } from '@satoramoto/zen';
 import { backend, isApp, type Dest, type Item, type Location, type Progress } from './backend';
 import { hms, outputBytes } from './engine/core.js';
 import { ThemeChooser } from './Themes';
 import { ConsoleView, Transport } from './Console';
 import { Console as WebConsole, loadMix, saveMix, type MixEngine as Engine } from './audio/console';
 import { NativeConsole, nativeAvailable } from './audio/native';
-import { overview, stereoHints } from './engine/overview';
+import { overview, stereoHints, type PairStats } from './engine/overview';
 
 const REPO = 'https://github.com/openflowfm/xlive';
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${(b / 1e6).toFixed(0)} MB`);
@@ -20,7 +20,9 @@ type Status =
   | { kind: 'error'; message: string }
   | { kind: 'note'; message: string };
 
-interface ItemState { sel: Set<number>; names: string[]; levels?: (number | null)[]; wave?: Float32Array[]; pair?: number[]; links?: Set<number>; touched?: boolean }
+interface ItemState { sel: Set<number>; names: string[]; levels?: (number | null)[]; wave?: Float32Array[]; stats?: PairStats; links?: Link[]; touched?: boolean }
+/** A stereo link: two channels shown and selected as one tile, the first as L. */
+type Link = [number, number];
 
 export function App() {
   const [items, setItems] = useState<Item[]>([]);
@@ -62,8 +64,8 @@ export function App() {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     overview(it.session as any, backend.reader(it), {
       stale: () => reading.current !== it.key,
-      onPart: (o) => patch(it.key, (s) => ({ ...s, wave: o.wave, pair: o.pair })),
-    }).then((o) => { if (reading.current === it.key) patch(it.key, (s) => ({ ...s, wave: o.wave, pair: o.pair })); else waved.current.delete(it.key); })
+      onPart: (o) => patch(it.key, (s) => ({ ...s, wave: o.wave, stats: o })),
+    }).then((o) => { if (reading.current === it.key) patch(it.key, (s) => ({ ...s, wave: o.wave, stats: o })); else waved.current.delete(it.key); })
       .catch((e) => { waved.current.delete(it.key); console.warn(e); });
   }, [patch]);
 
@@ -227,7 +229,7 @@ export function App() {
             <Channels st={st} channels={s.channels} show={show} onShow={setShow} busy={busy} gridRef={gridRef}
               onSeek={engine ? (f) => engine.player.seek(f * s.duration) : undefined}
               onToggle={(cs, on) => patch(cur.key, (x) => { const sel = new Set(x.sel); for (const c of cs) { if (on) sel.add(c); else sel.delete(c); } return { ...x, sel, touched: true }; })}
-              onLinks={(links) => { saveLinks(s.id, links); patch(cur.key, (x) => ({ ...x, links })); }}
+              onLinks={(links: Link[]) => { saveLinks(s.id, links); patch(cur.key, (x) => ({ ...x, links })); }}
               onName={(c, v) => { if (engine) { engine.set(c, { name: v }); saveSoon(engine, s.id); } patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; const sel = new Set(x.sel); sel.add(c); return { ...x, names, sel, touched: true }; }); }} />
             )}
           </section>
@@ -351,33 +353,54 @@ function Sidebar({ items, cur, busy, onSelect }: { items: Item[]; cur: Item | nu
 
 const hasSignal = (v: number | null | undefined) => v != null && v > -90;
 
-/** Stereo links kept per recording in local storage (never on the card): the left channel of each pair. */
-function loadLinks(id: string): Set<number> {
-  try { return new Set(JSON.parse(localStorage.getItem(`xlive.links.${id}`) || '[]')); } catch { return new Set(); }
+/**
+ * Stereo links kept per recording in local storage (never on the card), as [L, R] channel pairs.
+ * Older builds kept only the left channel of each neighbour pair (`n` meaning [n, n + 1]); those read as such.
+ */
+function loadLinks(id: string): Link[] {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(`xlive.links.${id}`) || '[]');
+    if (!Array.isArray(raw)) return [];
+    const out: Link[] = [], used = new Set<number>();
+    for (const v of raw) {
+      const l: Link | null = typeof v === 'number' ? [v, v + 1]
+        : Array.isArray(v) && v.length === 2 && v.every((x) => Number.isInteger(x)) ? [Math.min(v[0], v[1]), Math.max(v[0], v[1])] : null;
+      if (!l || l[0] < 0 || l[0] === l[1] || used.has(l[0]) || used.has(l[1])) continue;
+      used.add(l[0]); used.add(l[1]); out.push(l);
+    }
+    return out;
+  } catch { return []; }
 }
-function saveLinks(id: string, links: Set<number>) {
-  try { localStorage.setItem(`xlive.links.${id}`, JSON.stringify([...links].sort((a, b) => a - b))); } catch { /* not kept */ }
+function saveLinks(id: string, links: Link[]) {
+  try { localStorage.setItem(`xlive.links.${id}`, JSON.stringify([...links].sort((a, b) => a[0] - b[0]))); } catch { /* not kept */ }
 }
 
 /**
  * The Channels view: a filter (all, with signal, silent), likely stereo pairs offered for linking,
- * and a tile per channel, or per linked pair.
+ * and a tile per channel, or per linked pair (in its first channel's place). Any two channels can
+ * be linked by hand from a tile's Link… menu.
  */
 function Channels({ st, channels, show, onShow, busy, gridRef, onSeek, onToggle, onLinks, onName }: {
   st: ItemState; channels: number; show: number; onShow(i: number): void; busy: boolean; gridRef: RefObject<HTMLDivElement | null>;
-  onSeek?(f: number): void; onToggle(cs: number[], on: boolean): void; onLinks(l: Set<number>): void; onName(c: number, v: string): void;
+  onSeek?(f: number): void; onToggle(cs: number[], on: boolean): void; onLinks(l: Link[]): void; onName(c: number, v: string): void;
 }) {
-  const links = st.links ?? new Set<number>();
+  const links = (st.links ?? []).filter(([a, b]) => a < channels && b < channels);
   const lv = st.levels ?? [];
-  const inLink = (c: number) => links.has(c) || links.has(c - 1);
-  const hints = st.pair && st.levels ? stereoHints(st.pair, lv, st.names).filter((h) => !inLink(h.left) && !inLink(h.left + 1)) : [];
+  const linkOf = new Map<number, Link>();
+  for (const l of links) { linkOf.set(l[0], l); linkOf.set(l[1], l); }
+  const hints = st.stats && st.levels ? stereoHints(st.stats, lv, st.names).filter((h) => !linkOf.has(h.left) && !linkOf.has(h.left + 1)) : [];
   const hintAt = new Map(hints.map((h) => [h.left, h]));
   const units: number[][] = [];
-  for (let c = 0; c < channels; c++) { if (links.has(c) && c + 1 < channels) { units.push([c, c + 1]); c++; } else units.push([c]); }
+  for (let c = 0; c < channels; c++) {
+    const l = linkOf.get(c);
+    if (!l) units.push([c]);
+    else if (l[0] === c) units.push([l[0], l[1]]);
+  }
   const live = units.filter((u) => u.some((c) => hasSignal(lv[c])));
   const shown = show === 1 ? live : show === 2 ? units.filter((u) => !live.includes(u)) : units;
-  const link = (c: number) => { const l = new Set(links); l.add(c); onLinks(l); };
-  const unlink = (c: number) => { const l = new Set(links); l.delete(c); onLinks(l); };
+  const free = units.filter((u) => u.length === 1).map((u) => u[0]);
+  const link = (a: number, b: number) => onLinks([...links, [Math.min(a, b), Math.max(a, b)]]);
+  const unlink = (a: number) => onLinks(links.filter((l) => l[0] !== a));
   return (
     <>
       <div className="xl-chbar">
@@ -389,7 +412,7 @@ function Channels({ st, channels, show, onShow, busy, gridRef, onSeek, onToggle,
               {hints.length} likely stereo pair{hints.length > 1 ? 's' : ''}: {hints.map((h) => `${h.left + 1}–${h.left + 2}`).join(', ')}
             </Text>
             <Button label={hints.length > 1 ? 'Link all' : 'Link'} variant="secondary" disabled={busy}
-              onPress={() => { const l = new Set(links); hints.forEach((h) => l.add(h.left)); onLinks(l); }}
+              onPress={() => onLinks([...links, ...hints.map((h): Link => [h.left, h.left + 1])])}
               tip="Show each pair as one stereo tile, selected together" />
           </>
         )}
@@ -399,7 +422,8 @@ function Channels({ st, channels, show, onShow, busy, gridRef, onSeek, onToggle,
           const hint = u.length === 1 ? hintAt.get(u[0]) : undefined;
           return (
             <Tile key={u[0]} chans={u} st={st} disabled={busy} onSeek={onSeek} onToggle={(on) => onToggle(u, on)} onName={onName}
-              hint={hint && { label: `Link ${hint.left + 1}–${hint.left + 2}`, why: hint.why, press: () => link(hint.left) }}
+              hint={hint && { label: `Link ${hint.left + 1}–${hint.left + 2}`, why: hint.why, press: () => link(hint.left, hint.left + 1) }}
+              partners={u.length === 1 ? free.filter((c) => c !== u[0]) : undefined} onLink={(b) => link(u[0], b)}
               onUnlink={u.length === 2 ? () => unlink(u[0]) : undefined} />
           );
         })}
@@ -412,13 +436,15 @@ function Channels({ st, channels, show, onShow, busy, gridRef, onSeek, onToggle,
 const levelLabel = (level: number | null | undefined) => level === undefined ? '…' : level === null ? 'silent' : level < -120 ? '< -120' : `${level.toFixed(0)} dB`;
 
 /** One channel, or a linked stereo pair (both waveforms stacked, selected together). */
-function Tile({ chans, st, disabled, hint, onSeek, onToggle, onName, onUnlink }: {
+function Tile({ chans, st, disabled, hint, partners, onSeek, onToggle, onName, onLink, onUnlink }: {
   chans: number[]; st: ItemState; disabled: boolean; hint?: { label: string; why: string; press(): void };
+  /** Channels this one could be linked with by hand (the unlinked ones). */
+  partners?: number[]; onLink?(c: number): void;
   onSeek?(f: number): void; onToggle(on: boolean): void; onName(c: number, v: string): void; onUnlink?(): void;
 }) {
   const on = chans.every((c) => st.sel.has(c));
   const pair = chans.length === 2;
-  const nums = pair ? `${chans[0] + 1}–${chans[1] + 1}` : `${chans[0] + 1}`;
+  const nums = pair ? `${chans[0] + 1}${chans[1] === chans[0] + 1 ? '–' : ' + '}${chans[1] + 1}` : `${chans[0] + 1}`;
   return (
     <Surface layer={on ? 'raised' : 'ground'} border={on} className="xl-ch" data-on={on || undefined} data-pair={pair || undefined}>
       <div className="xl-ch-top">
@@ -431,6 +457,11 @@ function Tile({ chans, st, disabled, hint, onSeek, onToggle, onName, onUnlink }:
         {pair && <Text role="caption" tone="secondary">Stereo</Text>}
         {hint && <Button label={hint.label} variant="quiet" disabled={disabled} onPress={hint.press} tip={`Likely a stereo pair (${hint.why})`} />}
         {onUnlink && <Button label="Unlink" variant="quiet" disabled={disabled} onPress={onUnlink} />}
+        {partners && partners.length > 0 && onLink && (
+          <Select className="xl-ch-link" width={84} label={`Link channel ${chans[0] + 1} with another as a stereo pair`} disabled={disabled} index={0}
+            items={['Link…', ...partners.map((c) => `${c + 1}${st.names[c]?.trim() ? ` ${st.names[c].trim()}` : ''}`)]}
+            onChange={(i) => { if (i > 0) onLink(partners[i - 1]); }} />
+        )}
         {!pair && <Text role="caption" tone="faint" tabular title="Peak, sampled across the recording" data-hot={(st.levels?.[chans[0]] ?? -999) > -0.5 || undefined}>{levelLabel(st.levels?.[chans[0]])}</Text>}
       </div>
       <div className="xl-ch-waves">
