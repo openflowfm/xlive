@@ -21,7 +21,12 @@ export interface StripState {
   name: string;
   trim: number; // dB, -24…+24
   comp: number; // one-knob compressor, 0 (off)…100
-  high: number; mid: number; low: number; // dB, -36 (kill)…+12
+  /** The EQ bands' gains, dB ±18: an 88R-style LF shelf, MF peak and HF shelf. */
+  high: number; mid: number; low: number;
+  /** Where the bands sit (Hz), the MF's Q, and the EQ in or out of circuit. */
+  lfFreq: number; mfFreq: number; mfQ: number; hfFreq: number; eqOn: boolean;
+  /** Input keys: an 80 Hz low cut, and polarity. */
+  locut: boolean; phase: boolean;
   filter: number; // -100 (low-pass)…0 (off)…+100 (high-pass)
   /** -100…+100: pan on a mono strip; balance on a linked stereo pair (-100 keeps only L). */
   pan: number;
@@ -36,8 +41,20 @@ export interface StripState {
 }
 
 /** A return track: whatever its inserts make of the sends, then its fader. */
-export interface ReturnState { name: string; fader: number; mute: boolean; inserts: InsertState[] }
-export interface MasterState { fader: number }
+export interface ReturnState {
+  name: string; fader: number; mute: boolean; inserts: InsertState[];
+  /** Its own shelves after the inserts (dB), and balance -100…100. */
+  lf: number; hf: number; bal: number;
+}
+/** The master: a mastering chain, top to bottom, each section with its IN key. */
+export interface MasterState {
+  fader: number;
+  inOn: boolean; trim: number; hpf: number; drive: number;
+  eqOn: boolean; low: number; lowF: number; mid: number; midF: number; air: number; airF: number;
+  compOn: boolean; thresh: number; ratio: number; attack: number; release: number; makeup: number;
+  imageOn: boolean; width: number; mono: boolean;
+  limitOn: boolean; out: number; ceiling: number;
+}
 
 /**
  * A group track, Ableton's: its member channels sum into a bus that is a whole channel strip of
@@ -59,15 +76,26 @@ export interface MixSnapshot {
 export const SLOTS = 5;
 export const MAX_RETURNS = 8;
 
-export const STRIP: StripState = { name: '', trim: 0, comp: 0, high: 0, mid: 0, low: 0, filter: 0, pan: 0, width: 100, sends: [], inserts: [], fader: 100, mute: false, solo: false };
-export const MASTER: MasterState = { fader: 100 };
+export const STRIP: StripState = {
+  name: '', trim: 0, comp: 0, high: 0, mid: 0, low: 0, lfFreq: 100, mfFreq: 1200, mfQ: 0.7, hfFreq: 8000, eqOn: true, locut: false, phase: false,
+  filter: 0, pan: 0, width: 100, sends: [], inserts: [], fader: 100, mute: false, solo: false,
+};
+export const MASTER: MasterState = {
+  fader: 100,
+  inOn: true, trim: 0, hpf: 20, drive: 0,
+  eqOn: true, low: 0, lowF: 80, mid: 0, midF: 1000, air: 0, airF: 12000,
+  compOn: true, thresh: 0, ratio: 2, attack: 10, release: 200, makeup: 0,
+  imageOn: true, width: 100, mono: false,
+  limitOn: true, out: 0, ceiling: -1,
+};
+export const RETURN: Omit<ReturnState, 'inserts'> = { name: '', fader: 100, mute: false, lf: 0, hf: 0, bal: 0 };
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
 /** The console's own effects and their controls. */
 export const BUILTINS = {
-  reverb: { name: 'Reverb', params: { decay: 2.2, tone: 55 } },
-  delay: { name: 'Delay', params: { time: 375, feedback: 30, tone: 45 } },
+  reverb: { name: 'Reverb', params: { decay: 2.2, tone: 55, size: 100, pre: 0, freeze: 0 } },
+  delay: { name: 'Delay', params: { time: 375, feedback: 30, tone: 45, ping: 0, freeze: 0 } },
 } as const;
 export type BuiltinId = keyof typeof BUILTINS;
 
@@ -79,8 +107,8 @@ export function builtin(id: BuiltinId, onReturn: boolean): InsertState {
 /** Ableton's default set: two returns, a reverb and a delay. */
 export function defaultReturns(): ReturnState[] {
   return [
-    { name: 'Reverb', fader: 100, mute: false, inserts: [builtin('reverb', true)] },
-    { name: 'Delay', fader: 100, mute: false, inserts: [builtin('delay', true)] },
+    { ...RETURN, name: 'Reverb', inserts: [builtin('reverb', true)] },
+    { ...RETURN, name: 'Delay', inserts: [builtin('delay', true)] },
   ];
 }
 
@@ -100,7 +128,7 @@ export function migrate(m: Old): MixSnapshot | null {
     return {
       version: 2,
       strips: (m.strips ?? []).map((x: Old) => ({ ...STRIP, ...x, sends: [...(x.sends ?? [])], inserts: [...(x.inserts ?? [])] })),
-      returns: (m.returns ?? defaultReturns()).map((r: Old) => ({ name: '', fader: 100, mute: false, ...r, inserts: [...(r.inserts ?? [])] })),
+      returns: (m.returns ?? defaultReturns()).map((r: Old) => ({ ...RETURN, ...r, inserts: [...(r.inserts ?? [])] })),
       groups: (m.groups ?? []).map((g: Old) => ({ ...g, members: [...(g.members ?? [])], bus: { ...STRIP, ...g.bus, sends: [...(g.bus?.sends ?? [])], inserts: [...(g.bus?.inserts ?? [])] } })),
       master: { ...MASTER, ...(m.master ?? {}) },
       links: Array.isArray(m.links) ? m.links.filter((l: Old) => Array.isArray(l) && l.length === 2).map((l: Old) => [l[0], l[1]] as Link) : [],
@@ -119,7 +147,7 @@ export function migrate(m: Old): MixSnapshot | null {
       return { ...STRIP, ...rest, sends: [reverb ?? 0, delay ?? 0], inserts: [] };
     }),
     returns: [rv, dl],
-    master: { fader: o.fader ?? 100 },
+    master: { ...MASTER, fader: o.fader ?? 100 },
   };
 }
 

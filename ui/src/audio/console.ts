@@ -6,7 +6,7 @@
 import { MixerChannel, MixerEffect, dbGain, smooth } from './graph';
 import { Player, type PlayerSession, type ReadBlock } from '../engine/player';
 import {
-  MASTER, STRIP, defaultReturns, faderGain, fitSends, newGroup, startFader, withoutMembers,
+  MASTER, RETURN, STRIP, defaultReturns, faderGain, fitSends, newGroup, startFader, withoutMembers,
   type GroupState, type InsertState, type Levels, type Link, type MasterState, type MixEngine, type MixSnapshot, type ReturnState, type StripState,
 } from './mix';
 
@@ -76,7 +76,7 @@ class Matrix {
 }
 
 interface StripNodes {
-  trim: GainNode; comp: DynamicsCompressorNode; makeup: GainNode; strip: MixerChannel; post: GainNode; inserts: Chain; pan: StereoPannerNode; mute: GainNode; sends: GainNode[];
+  trim: GainNode; comp: DynamicsCompressorNode; makeup: GainNode; eq: BiquadFilterNode[]; sign: GainNode; strip: MixerChannel; post: GainNode; inserts: Chain; pan: StereoPannerNode; mute: GainNode; sends: GainNode[];
   /** A linked pair's strip: its two channels' inputs (merged into one stereo trim), width and balance. */
   pair?: { inL: GainNode; inR: GainNode; width: Matrix; balance: Matrix };
 }
@@ -142,7 +142,14 @@ export class Console implements MixEngine {
     const trim = ctx.createGain(), comp = ctx.createDynamicsCompressor(), makeup = ctx.createGain();
     comp.knee.value = 6; comp.attack.value = 0.005; comp.release.value = 0.15;
     const strip = new MixerChannel(ctx, stereo);
-    trim.connect(comp); comp.connect(makeup); makeup.connect(strip.input);
+    // The 88R-style input keys and EQ ahead of mix[flow]'s strip (whose own bands stay flat):
+    // polarity, an 80 Hz low cut, LF shelf, MF peak, HF shelf.
+    const sign = ctx.createGain();
+    const eq = (['highpass', 'lowshelf', 'peaking', 'highshelf'] as BiquadFilterType[]).map((t) => { const f = ctx.createBiquadFilter(); f.type = t; return f; });
+    trim.connect(comp); comp.connect(makeup); makeup.connect(sign);
+    let at: AudioNode = sign;
+    for (const f of eq) { at.connect(f); at = f; }
+    at.connect(strip.input);
     const post = ctx.createGain(), pan = ctx.createStereoPanner(), mute = ctx.createGain();
     // Inserts: after the strip (here post-fader: for these effects it's the same sound).
     const pre = ctx.createGain();
@@ -150,7 +157,7 @@ export class Console implements MixEngine {
     const inserts = new Chain(ctx, pre, post);
     if (!pair) {
       post.connect(mute); mute.connect(pan); pan.connect(this.master);
-      return { trim, comp, makeup, strip, post, inserts, pan, mute, sends: [] };
+      return { trim, comp, makeup, eq, sign, strip, post, inserts, pan, mute, sends: [] };
     }
     // A linked pair: both channels into one stereo trim (the compressor then hears both, so its
     // detector is linked), width before the fader's mute and sends, balance after (the panner
@@ -160,7 +167,7 @@ export class Console implements MixEngine {
     inL.connect(join, 0, 0); inR.connect(join, 0, 1); join.connect(trim);
     const width = new Matrix(ctx), balance = new Matrix(ctx);
     post.connect(width.input); width.output.connect(mute); mute.connect(balance.input); balance.output.connect(pan); pan.connect(this.master);
-    return { trim, comp, makeup, strip, post, inserts, pan, mute, sends: [], pair: { inL, inR, width, balance } };
+    return { trim, comp, makeup, eq, sign, strip, post, inserts, pan, mute, sends: [], pair: { inL, inR, width, balance } };
   }
 
   /** Make the group buses `gs`, and send each member's output to its group instead of the master. */
@@ -227,7 +234,7 @@ export class Console implements MixEngine {
   }
 
   setReturn(r: number, patch: Partial<ReturnState>) { Object.assign(this.returns[r], patch); this.applyReturn(r); }
-  addReturn(name = '') { this.setReturns([...this.returns, { name, fader: 100, mute: false, inserts: [] }]); }
+  addReturn(name = '') { this.setReturns([...this.returns, { ...RETURN, name, inserts: [] }]); }
   removeReturn(r: number) {
     for (const s of [...this.strips, ...this.groups.map((g) => g.bus)]) s.sends.splice(r, 1);
     this.setReturns(this.returns.filter((_, i) => i !== r));
@@ -277,7 +284,13 @@ export class Console implements MixEngine {
     smooth(ch.comp.threshold, -k * 36, now);
     smooth(ch.comp.ratio, 1 + k * 7, now);
     smooth(ch.makeup.gain, dbGain(k * 14), now);
-    ch.strip.apply(0, [x.high, x.mid, x.low], x.filter, faderGain(x.fader));
+    const [lc, lf, mf, hf] = ch.eq, on = x.eqOn ?? true, band = (v: number) => (on ? Math.max(-18, Math.min(18, v)) : 0);
+    smooth(ch.sign.gain, x.phase ? -1 : 1, now);
+    smooth(lc.frequency, x.locut ? 80 : 10, now); lc.Q.value = -3.01;
+    smooth(lf.frequency, x.lfFreq ?? 100, now); smooth(lf.gain, band(x.low), now);
+    smooth(mf.frequency, x.mfFreq ?? 1200, now); smooth(mf.gain, band(x.mid), now); smooth(mf.Q, x.mfQ ?? 0.7, now);
+    smooth(hf.frequency, x.hfFreq ?? 8000, now); smooth(hf.gain, band(x.high), now);
+    ch.strip.apply(0, [0, 0, 0], x.filter, faderGain(x.fader));
     ch.inserts.set(x.inserts);
     if (ch.pair) { ch.pair.width.width((x.width ?? 100) / 100); ch.pair.balance.balance(x.pan / 100); }
     else smooth(ch.pan.pan, x.pan / 100, now);

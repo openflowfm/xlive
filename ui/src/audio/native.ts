@@ -2,7 +2,7 @@
 // (src-tauri/src/mixer) so Audio Units and VST3s can sit in the insert slots. This side keeps the
 // mix and sends it over whenever it changes; the engine plays it and reports position and meters.
 import {
-  MASTER, STRIP, defaultReturns, fitSends, newGroup, startFader, uid, withoutMembers,
+  MASTER, RETURN, STRIP, defaultReturns, fitSends, newGroup, startFader, uid, withoutMembers,
   type GroupState, type Levels, type Link, type MasterState, type MixEngine, type MixSnapshot, type PlayerLike, type ReturnState, type StripState,
 } from './mix';
 
@@ -112,7 +112,7 @@ export class NativeConsole implements MixEngine {
 
   set(c: number, patch: Partial<StripState>) { Object.assign(this.strips[c], patch); this.push(); }
   setReturn(r: number, patch: Partial<ReturnState>) { Object.assign(this.returns[r], patch); this.push(); }
-  addReturn(name = '') { this.returns = [...this.returns, { name, fader: 100, mute: false, inserts: [] }]; this.fit(); this.push(); }
+  addReturn(name = '') { this.returns = [...this.returns, { ...RETURN, name, inserts: [] }]; this.fit(); this.push(); }
   removeReturn(r: number) {
     for (const s of [...this.strips, ...this.groups.map((g) => g.bus)]) s.sends.splice(r, 1);
     this.returns = this.returns.filter((_, i) => i !== r);
