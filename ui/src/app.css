@@ -271,3 +271,50 @@ html:has(.xl-page[data-app]), html:has(.xl-page[data-app]) body { background: tr
 @media (max-width: 980px) { .xl-head-session .xl-lcd { display: none; } .xl-brand-word { display: none; } }
 .xl-rule { display: block; background: var(--border-strong, var(--border)); }
 .xl-head .yh-button { border-radius: 4px; }
+
+/* Insert slots, Pro Tools' a–e: thin name plates at the top of every strip. A plug-in reads in the
+   text colour, a built-in in the strip's hue; bypassed ones dim, ones that couldn't load warn. */
+.xl-inserts { gap: 1px; padding: 2px 0; border-top: 0; align-items: stretch; }
+.xl-slot-wrap { display: flex; min-width: 0; }
+.xl-slot {
+  all: unset; box-sizing: border-box; flex: 1; min-width: 0; height: 15px; padding: 0 3px; border-radius: 3px;
+  font-family: var(--font-sans); font-size: 8.5px; line-height: 15px; letter-spacing: .02em; text-align: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+  background: var(--surface-2); color: var(--text-1); box-shadow: inset 0 0 0 var(--border-width) var(--border);
+}
+.xl-slot:hover { box-shadow: inset 0 0 0 var(--border-width) var(--border-strong); }
+.xl-slot:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.xl-slot[data-empty] { background: transparent; color: var(--text-4); }
+.xl-slot:not([data-empty]):not([data-plugin]) { color: var(--text-2); }
+.xl-slot[data-plugin] { background: color-mix(in oklab, var(--accent) 16%, var(--surface-2)); }
+.xl-slot[data-bypass] { opacity: .45; text-decoration: line-through; }
+.xl-slot[data-failed] { color: var(--warning); box-shadow: inset 0 0 0 var(--border-width) color-mix(in oklab, var(--warning) 55%, transparent); }
+.xl-slot-blank { flex: none; display: block; cursor: default; background: transparent; box-shadow: none; }
+.xl-slot-panel { width: 280px; padding: var(--space-2); }
+.xl-slot-menu { display: flex; flex-direction: column; gap: var(--space-2); }
+.xl-slot-knobs { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: flex-start; }
+.xl-slot-knobs .yh-knob { --yh-knob-ring: 36px; }
+.xl-slot-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+
+/* The insert picker: the console's own effects, then the machine's plug-ins by maker. */
+.xl-pick { display: flex; flex-direction: column; gap: var(--space-2); }
+.xl-pick-list { max-height: min(420px, calc(var(--lib-popover-room, 480px) - 72px)); overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
+.xl-pick-head { display: block; padding: var(--space-2) var(--space-1) 2px; text-transform: uppercase; letter-spacing: .08em; font-size: 9px; }
+.xl-pick-row {
+  all: unset; box-sizing: border-box; display: flex; justify-content: space-between; gap: var(--space-2); width: 100%;
+  padding: 4px var(--space-2); border-radius: var(--radius-sm, 4px); cursor: pointer; color: var(--text-1);
+  font-family: var(--font-sans); font-size: var(--size-body, 13px);
+}
+.xl-pick-row:hover, .xl-pick-row:focus-visible { background: var(--surface-3, var(--surface-2)); }
+.xl-pick-kind { color: var(--text-4); font-size: 10px; letter-spacing: .06em; }
+.xl-pick-note { display: block; padding: var(--space-2) var(--space-1); }
+
+/* Returns are generic now: any number, each in its own hue; a thin + adds another. */
+.xl-add-return {
+  all: unset; flex: none; width: 16px; display: flex; align-items: center; justify-content: center; cursor: pointer;
+  border-radius: 4px; color: var(--text-3); font-size: 14px; box-shadow: inset 0 0 0 var(--border-width) var(--border);
+}
+.xl-add-return:hover { color: var(--text-1); box-shadow: inset 0 0 0 var(--border-width) var(--border-strong); }
+.xl-strip-return .xl-strip-ms .lib-button { min-width: 18px; }
+/* Returns line their faders up with each other whatever their effect's controls are. */
+.xl-strip-return .xl-sec-grow { min-height: 162px; justify-content: flex-start; }

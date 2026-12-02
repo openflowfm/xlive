@@ -1,0 +1,158 @@
+// The desktop app's console: the same mix as the browser's (mix.ts), run by the Rust engine
+// (src-tauri/src/mixer) so Audio Units and VST3s can sit in the insert slots. This side keeps the
+// mix and sends it over whenever it changes; the engine plays it and reports position and meters.
+import {
+  MASTER, STRIP, defaultReturns, fitSends, startFader, uid,
+  type Levels, type MasterState, type MixEngine, type MixSnapshot, type PlayerLike, type ReturnState, type StripState,
+} from './mix';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const T = (window as any).__TAURI__;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const invoke = <R = unknown>(cmd: string, args?: Record<string, unknown>): Promise<R> => T.core.invoke(cmd, args);
+
+export const nativeAvailable = !!T?.core?.invoke;
+
+export interface PluginInfo { kind: 'au' | 'vst3'; id: string; name: string; vendor: string }
+let pluginList: Promise<PluginInfo[]> | null = null;
+/** The effect plug-ins on this machine (scanned once; `refresh` scans again). */
+export function plugins(refresh = false): Promise<PluginInfo[]> {
+  if (!nativeAvailable) return Promise.resolve([]);
+  if (refresh || !pluginList) pluginList = invoke<PluginInfo[]>('plugin_list', { refresh }).catch(() => []);
+  return pluginList;
+}
+
+interface Status { position: number; playing: boolean; ended: boolean; strips: number[]; returns: number[]; master: number }
+
+class NativePlayer implements PlayerLike {
+  onEnded?: () => void;
+  onError?: (e: Error) => void;
+  private pos = 0; private at = performance.now(); private playing = false;
+  constructor(private c: NativeConsole, readonly duration: number) {}
+  get isPlaying() { return this.playing; }
+  position() { return Math.min(this.duration, this.pos + (this.playing ? (performance.now() - this.at) / 1000 : 0)); }
+  /** From the engine's report. */
+  update(s: Status) {
+    this.pos = s.position; this.at = performance.now();
+    if (s.ended) { this.playing = false; this.pos = 0; this.onEnded?.(); } else this.playing = s.playing;
+  }
+  async play(from = this.position()) {
+    this.pos = from; this.at = performance.now(); this.playing = true;
+    try { await this.c.call('mixer_play', { from }); } catch (e) { this.playing = false; this.onError?.(new Error(String(e))); }
+  }
+  pause() { this.pos = this.position(); this.playing = false; void this.c.call('mixer_pause').catch(() => {}); }
+  seek(seconds: number) { this.pos = Math.max(0, Math.min(this.duration, seconds)); this.at = performance.now(); void this.c.call('mixer_seek', { to: this.pos }).catch(() => {}); }
+}
+
+export class NativeConsole implements MixEngine {
+  readonly native = true;
+  readonly player: NativePlayer;
+  strips: StripState[];
+  returns: ReturnState[] = defaultReturns();
+  masterState: MasterState = { ...MASTER };
+  failed: Record<string, string> = {};
+  onUpdate?: () => void;
+  private token = uid();
+  private ready: Promise<unknown>;
+  private sending = false; private dirty = false;
+  private timer: number;
+  private meters: Levels = { strips: [], returns: [], master: 0 };
+  private closed = false;
+  /** Inserts the engine already has: their saved state (it can be large) needn't go again. */
+  private sent = new Set<string>();
+
+  constructor(path: string, s: { channels: number; duration: number }, live: number[], names: string[] = []) {
+    this.player = new NativePlayer(this, s.duration);
+    this.strips = Array.from({ length: s.channels }, (_, i) => ({ ...STRIP, name: names[i] ?? '', sends: [], inserts: [] }));
+    for (const c of live) this.strips[c].fader = startFader(live.length);
+    fitSends(this.strips, this.returns.length);
+    this.ready = invoke<Record<string, string>>('mixer_open', { token: this.token, path, live, mix: this.outgoing() })
+      .then((f) => this.took(f)).catch((e) => this.player.onError?.(new Error(String(e))));
+    this.timer = window.setInterval(() => this.poll(), 50);
+  }
+
+  /** A command for this console (the engine ignores it once another console has opened). */
+  call<R>(cmd: string, args: Record<string, unknown> = {}) { return this.ready.then(() => invoke<R>(cmd, { token: this.token, ...args })); }
+
+  private async poll() {
+    if (this.closed) return;
+    try {
+      const s = await this.call<Status>('mixer_status');
+      const was = this.player.isPlaying;
+      this.player.update(s);
+      this.meters = { strips: s.strips, returns: s.returns, master: s.master };
+      if (was !== this.player.isPlaying) this.onUpdate?.();
+    } catch { /* not open yet, or replaced */ }
+  }
+
+  private took(failed: Record<string, string>) {
+    const before = JSON.stringify(this.failed);
+    this.failed = failed ?? {};
+    if (JSON.stringify(this.failed) !== before) this.onUpdate?.();
+  }
+
+  /** Send the mix: at most one call in flight, the latest state always following it. */
+  private push() {
+    if (this.closed) return;
+    if (this.sending) { this.dirty = true; return; }
+    this.sending = true;
+    void this.call<Record<string, string>>('mixer_apply', { mix: this.outgoing() })
+      .then((f) => this.took(f)).catch(() => {})
+      .finally(() => { this.sending = false; if (this.dirty) { this.dirty = false; this.push(); } });
+  }
+
+  set(c: number, patch: Partial<StripState>) { Object.assign(this.strips[c], patch); this.push(); }
+  setReturn(r: number, patch: Partial<ReturnState>) { Object.assign(this.returns[r], patch); this.push(); }
+  addReturn(name = '') { this.returns = [...this.returns, { name, fader: 100, mute: false, inserts: [] }]; fitSends(this.strips, this.returns.length); this.push(); }
+  removeReturn(r: number) {
+    for (const s of this.strips) s.sends.splice(r, 1);
+    this.returns = this.returns.filter((_, i) => i !== r);
+    this.push();
+  }
+  setMaster(patch: Partial<MasterState>) { Object.assign(this.masterState, patch); this.push(); }
+  reset(c: number) { this.set(c, { ...STRIP, name: this.strips[c].name, fader: this.strips[c].fader, sends: this.returns.map(() => 0), inserts: this.strips[c].inserts }); }
+
+  /** The mix to send: a plug-in's state only the first time the engine sees that insert. */
+  private outgoing(): MixSnapshot {
+    const m = this.snapshot();
+    for (const ins of [...m.strips.flatMap((s) => s.inserts), ...m.returns.flatMap((r) => r.inserts)]) {
+      if (this.sent.has(ins.id)) delete ins.state; else this.sent.add(ins.id);
+    }
+    return m;
+  }
+
+  snapshot(): MixSnapshot {
+    return { version: 2, strips: this.strips.map((x) => structuredClone(x)), returns: this.returns.map((r) => structuredClone(r)), master: { ...this.masterState } };
+  }
+
+  /** The mix with every plug-in's state as it is now, so a saved mix brings the plug-ins back as set. */
+  async saveable(): Promise<MixSnapshot> {
+    const states = await this.call<Record<string, string>>('mixer_states').catch(() => ({} as Record<string, string>));
+    const m = this.snapshot();
+    for (const ins of [...m.strips.flatMap((s) => s.inserts), ...m.returns.flatMap((r) => r.inserts)]) if (states[ins.id]) ins.state = states[ins.id];
+    // Keep it on our side too, so a re-push doesn't lose it.
+    for (const ins of [...this.strips.flatMap((s) => s.inserts), ...this.returns.flatMap((r) => r.inserts)]) if (states[ins.id]) ins.state = states[ins.id];
+    return m;
+  }
+
+  restore(m: MixSnapshot) {
+    m.strips?.forEach((x, c) => { if (this.strips[c]) Object.assign(this.strips[c], { ...STRIP, ...structuredClone(x), filter: 0 }); });
+    this.returns = structuredClone(m.returns?.length ? m.returns : defaultReturns());
+    fitSends(this.strips, this.returns.length);
+    Object.assign(this.masterState, { ...MASTER, ...(m.master ?? {}) });
+    this.push();
+  }
+
+  levels(): Levels { return this.meters; }
+
+  async openEditor(id: string) { await this.call('plugin_editor', { id }); }
+
+  /** The mix rendered offline to a WAV at `out` (never played): for checking a mix silently. */
+  render(from: number, seconds: number, out: string) { return this.call<string>('mixer_render', { from, seconds, out }); }
+
+  close() {
+    this.closed = true;
+    window.clearInterval(this.timer);
+    void this.ready.then(() => invoke('mixer_close', { token: this.token })).catch(() => {});
+  }
+}

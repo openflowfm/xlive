@@ -1,66 +1,82 @@
-// xlive[flow]'s console: every channel of a session through mix[flow]'s channel strip (trim,
-// 3-band isolator EQ, bipolar filter), a pan, two post-fader sends to mix[flow]'s reverb and
-// delay returns, mute/solo, and a fader; then a master fader and a safety limiter.
+// xlive[flow]'s console in the browser: every channel of a session through mix[flow]'s channel
+// strip (trim, one-knob compressor, 3-band isolator EQ), insert slots, a pan, post-fader sends to
+// any number of return tracks (each a chain of inserts and a fader), mute/solo and a fader; then a
+// master fader and a safety limiter. In the browser only the console's own effects can be
+// inserted; the desktop app runs the same mix natively (native.ts) with plug-ins too.
 import { MixerChannel, MixerEffect, dbGain, smooth } from './graph';
 import { Player, type PlayerSession, type ReadBlock } from '../engine/player';
+import {
+  MASTER, STRIP, defaultReturns, faderGain, fitSends, startFader,
+  type InsertState, type Levels, type MasterState, type MixEngine, type MixSnapshot, type ReturnState, type StripState,
+} from './mix';
 
-export interface StripState {
-  name: string;
-  trim: number; // dB, -24…+24
-  comp: number; // one-knob compressor, 0 (off)…100
-  high: number; mid: number; low: number; // dB, -36 (kill)…+12
-  filter: number; // -100 (low-pass)…0 (off)…+100 (high-pass)
-  pan: number; // -100…+100
-  reverb: number; delay: number; // send, 0…100
-  fader: number; // 0…127; 100 = unity
-  mute: boolean; solo: boolean;
+export * from './mix';
+
+/** A built-in effect in a slot: dry and wet blended by its `mix`. Plug-ins pass through here. */
+class Slot {
+  readonly input: GainNode; readonly output: GainNode;
+  private dry: GainNode; private wet: GainNode; private fx?: MixerEffect;
+  constructor(private ctx: AudioContext, readonly st: InsertState) {
+    this.input = ctx.createGain(); this.output = ctx.createGain(); this.dry = ctx.createGain(); this.wet = ctx.createGain();
+    this.input.connect(this.dry); this.dry.connect(this.output);
+    if (st.kind === 'builtin' && (st.plugin === 'reverb' || st.plugin === 'delay')) {
+      this.fx = new MixerEffect(ctx, st.plugin);
+      this.input.connect(this.fx.input); this.fx.output.connect(this.wet); this.wet.connect(this.output);
+    }
+    this.apply(st);
+  }
+  apply(st: InsertState) {
+    const now = this.ctx.currentTime, p = st.params ?? {};
+    const mix = this.fx && !st.bypass ? (p.mix ?? 100) / 100 : 0;
+    smooth(this.dry.gain, 1 - mix, now); smooth(this.wet.gain, mix, now);
+    if (this.fx?.kind === 'reverb') this.fx.apply({ decay: p.decay ?? 2.2, tone: p.tone ?? 55 }, 120);
+    // MixerEffect's delay time is a beat at `bpm`: ask for the bpm whose beat is the time wanted.
+    if (this.fx?.kind === 'delay') this.fx.apply({ feedback: p.feedback ?? 30, tone: p.tone ?? 45 }, 60000 / (p.time ?? 375));
+  }
+  level() { return this.fx?.level() ?? 0; }
+  dispose() { this.input.disconnect(); this.dry.disconnect(); this.wet.disconnect(); this.output.disconnect(); this.fx?.dispose(); }
 }
-export interface MasterState {
-  fader: number;
-  /** The two return tracks: their level, mute and the effect's own controls. */
-  reverbReturn: number; reverbMute: boolean; reverbDecay: number; reverbTone: number;
-  delayReturn: number; delayMute: boolean; delayTime: number; delayFeedback: number; delayTone: number;
+
+/** A run of slots between two nodes, rebuilt when the inserts change. `from` must feed only it. */
+class Chain {
+  slots: Slot[] = [];
+  constructor(private ctx: AudioContext, private from: AudioNode, private to: AudioNode) { from.connect(to); }
+  set(inserts: InsertState[]) {
+    const same = inserts.length === this.slots.length && inserts.every((x, i) => x.id === this.slots[i].st.id);
+    if (same) { inserts.forEach((x, i) => this.slots[i].apply(x)); return; }
+    // `from` feeds nothing but this chain, so it can be cut loose whole.
+    this.from.disconnect();
+    for (const s of this.slots) s.dispose();
+    this.slots = inserts.map((x) => new Slot(this.ctx, x));
+    let at: AudioNode = this.from;
+    for (const s of this.slots) { at.connect(s.input); at = s.output; }
+    at.connect(this.to);
+  }
+  dispose() { this.slots.forEach((s) => s.dispose()); }
 }
 
-export const STRIP: StripState = { name: '', trim: 0, comp: 0, high: 0, mid: 0, low: 0, filter: 0, pan: 0, reverb: 0, delay: 0, fader: 100, mute: false, solo: false };
-export const MASTER: MasterState = { fader: 100, reverbReturn: 100, reverbMute: false, reverbDecay: 2.2, reverbTone: 55, delayReturn: 100, delayMute: false, delayTime: 375, delayFeedback: 30, delayTone: 45 };
+interface StripNodes { trim: GainNode; comp: DynamicsCompressorNode; makeup: GainNode; strip: MixerChannel; post: GainNode; inserts: Chain; pan: StereoPannerNode; mute: GainNode; sends: GainNode[] }
+interface ReturnNodes { input: GainNode; post: GainNode; inserts: Chain; fader: GainNode; meter: AnalyserNode }
 
-export interface MixSnapshot { version: 1; strips: StripState[]; master: MasterState }
-
-/** Mixes are kept in this browser's (or the app's) storage, one per recording, never on the card. */
-const mixKey = (sessionId: string) => `xlive.mix.${sessionId}`;
-export function loadMix(sessionId: string): MixSnapshot | null {
-  try { const v = localStorage.getItem(mixKey(sessionId)); return v ? (JSON.parse(v) as MixSnapshot) : null; } catch { return null; }
-}
-export function saveMix(sessionId: string, m: MixSnapshot) {
-  try { localStorage.setItem(mixKey(sessionId), JSON.stringify(m)); return true; } catch { return false; }
-}
-export function forgetMix(sessionId: string) { try { localStorage.removeItem(mixKey(sessionId)); } catch { /* nothing kept */ } }
-
-/** Fader position to gain: 100 is unity, 127 about +6 dB, 0 silence (mix[flow]'s cubic taper). */
-export const faderGain = (v: number) => (Math.max(0, v) / 100) ** 3;
-export const faderDb = (v: number) => (v <= 0 ? '-∞' : (20 * Math.log10(faderGain(v))).toFixed(1));
-
-interface Chain { trim: GainNode; comp: DynamicsCompressorNode; makeup: GainNode; strip: MixerChannel; pan: StereoPannerNode; mute: GainNode; rev: GainNode; dly: GainNode }
-
-export class Console {
+export class Console implements MixEngine {
+  readonly native = false;
   readonly ctx: BaseAudioContext;
   readonly player: Player;
-  private chains: Chain[];
+  private chains: StripNodes[];
+  private rets: ReturnNodes[] = [];
   private master: GainNode;
   private limiter: DynamicsCompressorNode;
   private meter: AnalyserNode;
   private samples = new Float32Array(1024);
-  private reverb: MixerEffect;
-  private delay: MixerEffect;
-  private reverbReturn: GainNode;
-  private delayReturn: GainNode;
   strips: StripState[];
+  returns: ReturnState[] = [];
   masterState: MasterState = { ...MASTER };
+  failed: Record<string, string> = {};
+  onUpdate?: () => void;
 
   constructor(private s: PlayerSession, private read: ReadBlock, private live: number[], names: string[] = [], given?: BaseAudioContext) {
     this.ctx = given ?? new AudioContext({ sampleRate: s.sampleRate, latencyHint: 'playback' });
-    const ctx = this.ctx;
+    const ctx = this.ctx as AudioContext;
     this.master = ctx.createGain();
     // A brick-wall-ish safety net on the master: summing 32 channels at unity clips easily.
     this.limiter = ctx.createDynamicsCompressor();
@@ -69,30 +85,48 @@ export class Console {
     this.meter = ctx.createAnalyser(); this.meter.fftSize = 1024;
     this.master.connect(this.limiter); this.limiter.connect(ctx.destination); this.limiter.connect(this.meter);
 
-    this.reverb = new MixerEffect(ctx as AudioContext, 'reverb');
-    this.delay = new MixerEffect(ctx as AudioContext, 'delay');
-    this.reverbReturn = ctx.createGain(); this.delayReturn = ctx.createGain();
-    this.reverb.output.connect(this.reverbReturn); this.reverbReturn.connect(this.master);
-    this.delay.output.connect(this.delayReturn); this.delayReturn.connect(this.master);
-
-    this.strips = Array.from({ length: s.channels }, (_, i) => ({ ...STRIP, name: names[i] ?? '' }));
+    this.strips = Array.from({ length: s.channels }, (_, i) => ({ ...STRIP, name: names[i] ?? '', sends: [], inserts: [] }));
     // Start the sum a little down so a whole band at unity doesn't hit the limiter at once.
-    const start = Math.round(100 * Math.pow(1 / Math.sqrt(Math.max(1, live.length)), 1 / 3) * 1.2);
-    for (const c of live) this.strips[c].fader = Math.min(100, start);
+    for (const c of live) this.strips[c].fader = startFader(live.length);
     this.chains = this.strips.map(() => {
       // The Model 16's order: the one-knob compressor sits after the trim, before the EQ.
       const trim = ctx.createGain(), comp = ctx.createDynamicsCompressor(), makeup = ctx.createGain();
       comp.knee.value = 6; comp.attack.value = 0.005; comp.release.value = 0.15;
-      const strip = new MixerChannel(ctx as AudioContext);
+      const strip = new MixerChannel(ctx);
       trim.connect(comp); comp.connect(makeup); makeup.connect(strip.input);
-      const pan = ctx.createStereoPanner(), mute = ctx.createGain(), rev = ctx.createGain(), dly = ctx.createGain();
-      strip.output.connect(mute); mute.connect(pan); pan.connect(this.master);
-      mute.connect(rev); rev.connect(this.reverb.input); mute.connect(dly); dly.connect(this.delay.input);
-      return { trim, comp, makeup, strip, pan, mute, rev, dly };
+      const post = ctx.createGain(), pan = ctx.createStereoPanner(), mute = ctx.createGain();
+      // Inserts: after the strip (here post-fader: for these effects it's the same sound).
+      const pre = ctx.createGain();
+      strip.output.connect(pre);
+      const inserts = new Chain(ctx, pre, post);
+      post.connect(mute); mute.connect(pan); pan.connect(this.master);
+      return { trim, comp, makeup, strip, post, inserts, pan, mute, sends: [] };
     });
     this.player = new Player(this.ctx, s, read, this.chains.map((c) => c.trim), live);
+    this.setReturns(defaultReturns());
     this.strips.forEach((_, c) => this.applyStrip(c));
     this.applyMaster();
+  }
+
+  /** Make the return tracks `rs`, rewiring every strip's sends to them. */
+  private setReturns(rs: ReturnState[]) {
+    const ctx = this.ctx as AudioContext;
+    while (this.rets.length > rs.length) { const r = this.rets.pop()!; r.input.disconnect(); r.inserts.dispose(); r.post.disconnect(); r.fader.disconnect(); }
+    while (this.rets.length < rs.length) {
+      const input = ctx.createGain(), post = ctx.createGain(), fader = ctx.createGain(), meter = ctx.createAnalyser();
+      meter.fftSize = 256;
+      const inserts = new Chain(ctx, input, post);
+      post.connect(meter); post.connect(fader); fader.connect(this.master);
+      this.rets.push({ input, post, inserts, fader, meter });
+    }
+    this.returns = rs;
+    fitSends(this.strips, rs.length);
+    for (const ch of this.chains) {
+      for (const g of ch.sends) g.disconnect();
+      ch.sends = this.rets.map((r) => { const g = ctx.createGain(); g.gain.value = 0; ch.mute.connect(g); g.connect(r.input); return g; });
+    }
+    this.rets.forEach((_, r) => this.applyReturn(r));
+    this.strips.forEach((_, c) => this.applyStrip(c));
   }
 
   set(c: number, patch: Partial<StripState>) {
@@ -102,21 +136,31 @@ export class Console {
     else this.applyStrip(c);
   }
 
-  /** Everything a mix is: every strip (names included) and the master. */
-  snapshot(): MixSnapshot { return { version: 1, strips: this.strips.map((x) => ({ ...x })), master: { ...this.masterState } }; }
+  setReturn(r: number, patch: Partial<ReturnState>) { Object.assign(this.returns[r], patch); this.applyReturn(r); }
+  addReturn(name = '') { this.setReturns([...this.returns, { name, fader: 100, mute: false, inserts: [] }]); }
+  removeReturn(r: number) {
+    for (const s of this.strips) s.sends.splice(r, 1);
+    this.setReturns(this.returns.filter((_, i) => i !== r));
+  }
+
+  /** Everything a mix is: every strip (names included), the returns and the master. */
+  snapshot(): MixSnapshot {
+    return { version: 2, strips: this.strips.map((x) => structuredClone(x)), returns: this.returns.map((r) => structuredClone(r)), master: { ...this.masterState } };
+  }
+  async saveable() { return this.snapshot(); }
 
   /** Put a saved mix back; fields a saved mix doesn't have keep their defaults. */
   restore(m: MixSnapshot) {
     // The DJ filter is off the strip now; a mix saved with it set comes back without it.
-    m.strips?.forEach((x, c) => { if (this.strips[c]) Object.assign(this.strips[c], { ...STRIP, ...x, filter: 0 }); });
+    m.strips?.forEach((x, c) => { if (this.strips[c]) Object.assign(this.strips[c], { ...STRIP, ...structuredClone(x), filter: 0 }); });
     Object.assign(this.masterState, { ...MASTER, ...(m.master ?? {}) });
-    this.strips.forEach((_, c) => this.applyStrip(c));
+    this.setReturns(structuredClone(m.returns?.length ? m.returns : defaultReturns()));
     this.applyMaster();
   }
 
   setMaster(patch: Partial<MasterState>) { Object.assign(this.masterState, patch); this.applyMaster(); }
 
-  reset(c: number) { this.set(c, { ...STRIP, name: this.strips[c].name, fader: this.strips[c].fader }); }
+  reset(c: number) { this.set(c, { ...STRIP, name: this.strips[c].name, fader: this.strips[c].fader, sends: this.returns.map(() => 0), inserts: this.strips[c].inserts }); }
 
   private applyStrip(c: number) {
     const x = this.strips[c], ch = this.chains[c], now = this.ctx.currentTime;
@@ -129,29 +173,23 @@ export class Console {
     smooth(ch.comp.ratio, 1 + k * 7, now);
     smooth(ch.makeup.gain, dbGain(k * 14), now);
     ch.strip.apply(0, [x.high, x.mid, x.low], x.filter, faderGain(x.fader));
+    ch.inserts.set(x.inserts);
     smooth(ch.pan.pan, x.pan / 100, now);
     smooth(ch.mute.gain, (soloing ? x.solo : !x.mute) ? 1 : 0, now);
-    smooth(ch.rev.gain, (x.reverb / 100) ** 2, now);
-    smooth(ch.dly.gain, (x.delay / 100) ** 2, now);
+    ch.sends.forEach((g, r) => smooth(g.gain, ((x.sends[r] ?? 0) / 100) ** 2, now));
   }
 
-  private applyMaster() {
-    const m = this.masterState;
-    const now = this.ctx.currentTime;
-    smooth(this.master.gain, faderGain(m.fader), now);
-    smooth(this.reverbReturn.gain, m.reverbMute ? 0 : faderGain(m.reverbReturn), now);
-    smooth(this.delayReturn.gain, m.delayMute ? 0 : faderGain(m.delayReturn), now);
-    this.reverb.apply({ decay: m.reverbDecay, tone: m.reverbTone }, 120);
-    // MixerEffect's delay time is a beat at `bpm`: ask for the bpm whose beat is the time wanted.
-    this.delay.apply({ feedback: m.delayFeedback, tone: m.delayTone }, 60000 / m.delayTime);
+  private applyReturn(r: number) {
+    const st = this.returns[r], n = this.rets[r];
+    n.inserts.set(st.inserts);
+    smooth(n.fader.gain, st.mute ? 0 : faderGain(st.fader), this.ctx.currentTime);
   }
 
-  /** Peak levels, 0–1: each strip post-fader, the two returns, then the master after the limiter. */
-  levels(): { strips: number[]; master: number; reverb: number; delay: number } {
-    this.meter.getFloatTimeDomainData(this.samples);
-    let peak = 0;
-    for (const v of this.samples) peak = Math.max(peak, Math.abs(v));
-    return { strips: this.chains.map((c) => c.strip.level()), master: Math.min(1, peak), reverb: this.reverb.level(), delay: this.delay.level() };
+  private applyMaster() { smooth(this.master.gain, faderGain(this.masterState.fader), this.ctx.currentTime); }
+
+  levels(): Levels {
+    const peakOf = (a: AnalyserNode) => { a.getFloatTimeDomainData(this.samples); let p = 0; for (let i = 0; i < a.fftSize; i++) p = Math.max(p, Math.abs(this.samples[i])); return Math.min(1, p); };
+    return { strips: this.chains.map((c) => c.strip.level()), returns: this.rets.map((r) => peakOf(r.meter)), master: peakOf(this.meter) };
   }
 
   /**
@@ -162,13 +200,17 @@ export class Console {
     const frames = Math.min(Math.floor(seconds * this.s.sampleRate), this.s.frames - Math.floor(from * this.s.sampleRate));
     const off = new OfflineAudioContext(2, frames, this.s.sampleRate);
     const twin = new Console(this.s, this.read, this.live, [], off);
-    this.strips.forEach((x, c) => twin.set(c, x));
-    twin.setMaster(this.masterState);
+    twin.restore(this.snapshot());
     await twin.player.schedule(Math.floor(from * this.s.sampleRate), frames);
     return off.startRendering();
   }
 
-  close() { this.player.stop(); this.chains.forEach((c) => c.strip.dispose()); this.reverb.dispose(); this.delay.dispose(); if ('close' in this.ctx) void (this.ctx as AudioContext).close(); }
+  close() {
+    this.player.stop();
+    this.chains.forEach((c) => { c.strip.dispose(); c.inserts.dispose(); });
+    this.rets.forEach((r) => r.inserts.dispose());
+    if ('close' in this.ctx) void (this.ctx as AudioContext).close();
+  }
 }
 
 export { dbGain };

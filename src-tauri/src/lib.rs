@@ -1,4 +1,5 @@
 mod engine;
+mod mixer;
 
 use engine::{Session, OUT_FOLDER};
 use serde::Serialize;
@@ -13,6 +14,70 @@ struct AppState {
     sessions: Mutex<HashMap<String, Session>>,
     levels: Mutex<HashMap<String, Vec<Option<f64>>>>,
     cancel: Mutex<Option<Arc<AtomicBool>>>,
+    console: Mutex<Option<(String, mixer::playback::Engine)>>,
+    plugins: Mutex<Option<Vec<mixer::plugins::PluginInfo>>>,
+}
+
+// ---------------------------------------------------------------- the native console
+// Commands without `async` run on the main thread, which is where plug-ins expect to be made,
+// edited and closed. Only their audio runs elsewhere.
+
+type Failed = HashMap<String, String>;
+
+#[tauri::command]
+fn mixer_open(token: String, path: String, live: Vec<usize>, mix: mixer::Snapshot, state: State<'_, AppState>) -> Result<Failed, String> {
+    let s = state.sessions.lock().unwrap().get(&path).cloned().ok_or("unknown session; rescan")?;
+    let mut slot = state.console.lock().unwrap();
+    if let Some((_, mut old)) = slot.take() { old.close(); }
+    let mut e = mixer::playback::Engine::new(s, live);
+    let failed = e.apply(mix);
+    *slot = Some((token, e));
+    Ok(failed)
+}
+
+/// Run `f` on the open console, if it's the one `token` opened (a late call from a console the
+/// UI already replaced is ignored).
+fn with_console<T>(token: &str, state: &State<'_, AppState>, f: impl FnOnce(&mut mixer::playback::Engine) -> Result<T, String>) -> Result<T, String> {
+    let mut slot = state.console.lock().unwrap();
+    match slot.as_mut() { Some((t, e)) if t == token => f(e), _ => Err("stale console".into()) }
+}
+
+#[tauri::command]
+fn mixer_apply(token: String, mix: mixer::Snapshot, state: State<'_, AppState>) -> Result<Failed, String> { with_console(&token, &state, |e| Ok(e.apply(mix))) }
+#[tauri::command]
+fn mixer_close(token: String, state: State<'_, AppState>) {
+    let mut slot = state.console.lock().unwrap();
+    if slot.as_ref().map(|(t, _)| *t == token).unwrap_or(false) { if let Some((_, mut e)) = slot.take() { e.close(); } }
+}
+#[tauri::command]
+fn mixer_play(token: String, from: f64, state: State<'_, AppState>) -> Result<(), String> { with_console(&token, &state, |e| e.play(from)) }
+#[tauri::command]
+fn mixer_pause(token: String, state: State<'_, AppState>) -> Result<(), String> { with_console(&token, &state, |e| { e.pause(); Ok(()) }) }
+#[tauri::command]
+fn mixer_seek(token: String, to: f64, state: State<'_, AppState>) -> Result<(), String> { with_console(&token, &state, |e| e.seek(to)) }
+#[tauri::command]
+fn mixer_status(token: String, state: State<'_, AppState>) -> Result<mixer::playback::Status, String> { with_console(&token, &state, |e| Ok(e.status())) }
+#[tauri::command]
+fn mixer_states(token: String, state: State<'_, AppState>) -> Result<HashMap<String, String>, String> { with_console(&token, &state, |e| Ok(e.states())) }
+#[tauri::command]
+fn plugin_editor(token: String, id: String, state: State<'_, AppState>) -> Result<(), String> { with_console(&token, &state, |e| e.open_editor(&id)) }
+
+/// The mix as it stands, rendered offline to a 32-bit float WAV (never to a device).
+#[tauri::command]
+fn mixer_render(token: String, from: f64, seconds: f64, out: String, state: State<'_, AppState>) -> Result<String, String> {
+    with_console(&token, &state, |e| {
+        let data = e.render(from, seconds)?;
+        mixer::playback::write_wav(std::path::Path::new(&out), e.session.sample_rate, &data)?;
+        Ok(out.clone())
+    })
+}
+
+#[tauri::command]
+async fn plugin_list(refresh: bool, state: State<'_, AppState>) -> Result<Vec<mixer::plugins::PluginInfo>, String> {
+    if !refresh { if let Some(l) = state.plugins.lock().unwrap().clone() { return Ok(l); } }
+    let l = tauri::async_runtime::spawn_blocking(mixer::plugins::scan).await.map_err(|e| e.to_string())?;
+    *state.plugins.lock().unwrap() = Some(l.clone());
+    Ok(l)
 }
 
 #[derive(Serialize)]
@@ -106,7 +171,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![scan, levels, read_block, export, cancel_export])
+        .invoke_handler(tauri::generate_handler![scan, levels, read_block, export, cancel_export, mixer_open, mixer_apply, mixer_close, mixer_play, mixer_pause, mixer_seek, mixer_status, mixer_states, mixer_render, plugin_editor, plugin_list])
         .run(tauri::generate_context!())
         .expect("error while running xlive[flow]");
 }

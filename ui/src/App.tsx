@@ -4,7 +4,8 @@ import { backend, isApp, type Dest, type Item, type Location, type Progress } fr
 import { hms, outputBytes } from './engine/core.js';
 import { ThemeChooser } from './Themes';
 import { ConsoleView, Transport } from './Console';
-import { Console as Engine, loadMix, saveMix } from './audio/console';
+import { Console as WebConsole, loadMix, saveMix, type MixEngine as Engine } from './audio/console';
+import { NativeConsole, nativeAvailable } from './audio/native';
 import { overview, stereoHints } from './engine/overview';
 
 const REPO = 'https://github.com/openflowfm/xlive';
@@ -100,8 +101,13 @@ export function App() {
     if (!cur || !liveKey) { setEngine(null); return; }
     const lv = state[cur.key]?.levels ?? [];
     const live = lv.map((v, i) => (v !== null && v > -90 ? i : -1)).filter((i) => i >= 0);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const e = new Engine(cur.session as any, backend.reader(cur), live.length ? live : lv.map((_, i) => i), state[cur.key]?.names ?? []);
+    const chans = live.length ? live : lv.map((_, i) => i), names = state[cur.key]?.names ?? [];
+    // The desktop app mixes natively, where Audio Units and VST3s can go in the inserts; the
+    // browser (and the demo, which only exists in the page) mixes with Web Audio.
+    const e: Engine = nativeAvailable && cur.session.path && !cur.demo
+      ? new NativeConsole(cur.session.path, cur.session, chans, names)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      : new WebConsole(cur.session as any, backend.reader(cur), chans, names);
     e.player.onError = (err) => setStatus({ kind: 'error', message: `Playback stopped: ${err.message}` });
     // Bring back this recording's last mix (kept in local storage, never on the card), names too.
     const saved = loadMix(cur.session.id);
@@ -271,7 +277,7 @@ function ExportMenu({ status, busy, children }: { status: Status; busy: boolean;
 let saveTimer: number | undefined;
 function saveSoon(engine: Engine, sessionId: string) {
   window.clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(() => saveMix(sessionId, engine.snapshot()), 400);
+  saveTimer = window.setTimeout(() => { void engine.saveable().then((m) => saveMix(sessionId, m)); }, 400);
 }
 
 const KIND: Record<Location['kind'], string> = { card: 'SD card', folder: 'Folder', session: 'Recording folder', demo: 'Demo' };
