@@ -52,11 +52,13 @@ pub struct StripState {
     pub locut: bool, pub phase: bool,
     /// The EQ in or out of circuit, and where its bands sit (`low`/`mid`/`high` are their gains, dB).
     pub eq_on: bool, pub lf_freq: f64, pub mf_freq: f64, pub mf_q: f64, pub hf_freq: f64,
+    /// The compressor in or out of circuit; out, its setting is kept for when it goes back in.
+    pub comp_on: bool,
 }
 impl Default for StripState {
     fn default() -> Self {
         StripState { trim: 0.0, comp: 0.0, high: 0.0, mid: 0.0, low: 0.0, filter: 0.0, pan: 0.0, width: 100.0, sends: vec![], fader: 100.0, mute: false, solo: false, inserts: vec![],
-            locut: false, phase: false, eq_on: true, lf_freq: 100.0, mf_freq: 1200.0, mf_q: 0.7, hf_freq: 8000.0 }
+            locut: false, phase: false, eq_on: true, lf_freq: 100.0, mf_freq: 1200.0, mf_q: 0.7, hf_freq: 8000.0, comp_on: true }
     }
 }
 
@@ -267,7 +269,7 @@ impl Strip {
     fn set(&mut self, st: &StripState, nret: usize, sr: f64) {
         self.trim.set(db_gain(st.trim) as f32);
         // One knob: more squeeze (lower threshold, higher ratio) and the makeup gain to match.
-        let k = st.comp / 100.0;
+        let k = if st.comp_on { st.comp / 100.0 } else { 0.0 };
         self.comp.threshold = -k * 36.0; self.comp.ratio = 1.0 + k * 7.0; self.comp_on = k > 0.0;
         self.makeup.set(db_gain(k * 14.0) as f32);
         let b = |v: f64| v.clamp(-18.0, 18.0);

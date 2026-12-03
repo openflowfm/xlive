@@ -283,7 +283,7 @@ export class Console implements MixEngine {
     const now = this.ctx.currentTime;
     // One knob: more squeeze (lower threshold, higher ratio) and the makeup gain to match.
     // The trim comes first, so it drives the compressor, as on the console.
-    const k = x.comp / 100;
+    const k = (x.compOn ?? true) ? x.comp / 100 : 0;
     smooth(ch.trim.gain, dbGain(x.trim), now);
     smooth(ch.comp.threshold, -k * 36, now);
     smooth(ch.comp.ratio, 1 + k * 7, now);

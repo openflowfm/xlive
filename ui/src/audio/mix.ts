@@ -21,6 +21,8 @@ export interface StripState {
   name: string;
   trim: number; // dB, -24…+24
   comp: number; // one-knob compressor, 0 (off)…100
+  /** The compressor in or out of circuit (its setting kept), to A/B it like the EQ. */
+  compOn: boolean;
   /** The EQ bands' gains, dB ±18: an 88R-style LF shelf, MF peak and HF shelf. */
   high: number; mid: number; low: number;
   /** Where the bands sit (Hz), the MF's Q, and the EQ in or out of circuit. */
@@ -79,7 +81,7 @@ export const SLOTS = 5;
 export const MAX_RETURNS = 8;
 
 export const STRIP: StripState = {
-  name: '', trim: 0, comp: 0, high: 0, mid: 0, low: 0, lfFreq: 100, mfFreq: 1200, mfQ: 0.7, hfFreq: 8000, eqOn: true, locut: false, phase: false,
+  name: '', trim: 0, comp: 0, compOn: true, high: 0, mid: 0, low: 0, lfFreq: 100, mfFreq: 1200, mfQ: 0.7, hfFreq: 8000, eqOn: true, locut: false, phase: false,
   filter: 0, pan: 0, width: 100, sends: [], inserts: [], fader: 100, mute: false, solo: false,
 };
 export const MASTER: MasterState = {
