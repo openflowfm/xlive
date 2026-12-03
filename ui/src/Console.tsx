@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Fader, Knob, Popover, SearchField, Surface, Text } from '@satoramoto/zen';
+import { Button, Fader, InsertSlot, Knob, Popover, SearchField, Surface, Text } from '@satoramoto/zen';
 import {
   BUILTINS, MAX_RETURNS, SLOTS, builtin, faderDb, letter, pairName, uid,
   type BuiltinId, type GroupState, type InsertState, type MasterState, type MixEngine, type ReturnState, type StripState,
@@ -259,12 +259,16 @@ function Picker({ native, onPick }: { native: boolean; onPick(p: Pick): void }) 
   );
 }
 
-/** One insert slot: its plug-in's name (or empty), and a panel with what you can do to it. */
+/**
+ * One insert slot, as in Pro Tools: power (bypass) and remove keys sit on the slot itself. The
+ * name opens the insert: a plug-in's editor, or a built-in's knobs; an empty slot opens the
+ * picker. Shift-press replaces, ⌘/⌥-press bypasses, Delete on a focused name removes.
+ */
 function Slot({ engine, ins, index, onReturn, hue, failed, onSet, onRemove }: {
   engine: MixEngine; ins?: InsertState; index: number; onReturn: boolean; hue: Hue; failed?: string;
   onSet(next: InsertState): void; onRemove(): void;
 }) {
-  const [open, setOpen] = useState<'menu' | 'pick' | null>(null);
+  const [open, setOpen] = useState<'panel' | 'pick' | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const anchor = useRef<HTMLSpanElement>(null);
   const slot = String.fromCharCode(97 + index);
@@ -276,31 +280,30 @@ function Slot({ engine, ins, index, onReturn, hue, failed, onSet, onRemove }: {
     // A plug-in opens its editor as it goes in, like dropping one on a track in a DAW.
     if (next.kind !== 'builtin' && engine.openEditor) window.setTimeout(() => engine.openEditor?.(next.id).catch(() => {}), 150);
   };
-  const edit = () => {
-    if (!ins || ins.kind === 'builtin') return;
+  // A plug-in that can open its own window does; anything else shows its panel here.
+  const editable = !!ins && ins.kind !== 'builtin' && !failed && engine.native && !!engine.openEditor;
+  const openIt = ({ shift }: { shift: boolean }) => {
+    if (!ins || shift) return setOpen('pick');
+    if (!editable) return setOpen('panel');
     setErr(null);
-    engine.openEditor?.(ins.id).then(() => setOpen(null)).catch((e) => setErr(String(e)));
+    engine.openEditor!(ins.id).catch((e) => { setErr(String(e)); setOpen('panel'); });
   };
-  const label = ins ? ins.name : '';
   return (
     <span ref={anchor} className="xl-slot-wrap">
-      <button type="button" className="xl-slot" data-empty={!ins || undefined} data-bypass={ins?.bypass || undefined} data-failed={failed ? true : undefined}
-        data-plugin={ins && ins.kind !== 'builtin' ? true : undefined}
-        title={ins ? `${slot.toUpperCase()}: ${ins.name}${ins.vendor ? ` · ${ins.vendor}` : ''}${ins.bypass ? ' (bypassed)' : ''}${failed ? ` — ${failed}` : ''}` : `Insert ${slot.toUpperCase()}: add an effect`}
-        aria-label={ins ? `Insert ${slot}: ${ins.name}` : `Insert ${slot}: empty`}
-        onClick={(e) => {
-          if (ins && e.altKey) return onSet({ ...ins, bypass: !ins.bypass });
-          if (ins && ins.kind !== 'builtin' && !failed && engine.native && !e.shiftKey) return edit();
-          setOpen(ins ? 'menu' : 'pick');
-        }}
-        onContextMenu={(e) => { if (ins) { e.preventDefault(); setOpen('menu'); } }}>
-        {label || '·'}
-      </button>
+      <InsertSlot slot={slot} name={ins?.name} vendor={ins?.vendor} bypass={ins?.bypass} failed={failed}
+        kind={ins?.kind === 'builtin' ? 'builtin' : 'plugin'} hue={hue}
+        action={!ins ? 'Adds an effect' : editable ? 'Opens its editor' : ins.kind === 'builtin' ? 'Shows its controls' : 'Shows it'}
+        onOpen={openIt}
+        onBypass={(bypass) => ins && onSet({ ...ins, bypass })}
+        onRemove={() => { setOpen(null); onRemove(); }} />
       {open && (
-        <Popover anchor={anchor} label={ins ? ins.name : 'Add an insert'} role="dialog" className="xl-panel xl-slot-panel" onDismiss={() => setOpen(null)}>
+        <Popover anchor={anchor} label={open === 'pick' || !ins ? (ins ? `Replace ${ins.name}` : 'Add an insert') : ins.name} role="dialog" className="xl-panel xl-slot-panel" onDismiss={() => setOpen(null)}>
           {open === 'pick' || !ins ? <Picker native={engine.native} onPick={pick} /> : (
             <div className="xl-slot-menu">
-              <Text role="label" weight="strong">{ins.name}</Text>
+              <div className="xl-slot-head">
+                <Text role="label" weight="strong">{ins.name}</Text>
+                <Button label="Replace…" variant="quiet" onPress={() => setOpen('pick')} tip="Shift-click the slot" />
+              </div>
               {ins.vendor && <Text role="caption" tone="muted">{ins.vendor} · {ins.kind === 'au' ? 'Audio Unit' : 'VST3'}</Text>}
               {failed && <Text role="caption" tone="warning">{failed}</Text>}
               {!engine.native && ins.kind !== 'builtin' && <Text role="caption" tone="muted">Plays in the desktop app; passed through here.</Text>}
@@ -308,12 +311,6 @@ function Slot({ engine, ins, index, onReturn, hue, failed, onSet, onRemove }: {
                 <div className="xl-slot-knobs"><BuiltinKnobs ins={ins} hue={hue} mix={!onReturn} onParams={(params) => onSet({ ...ins, params })} /></div>
               )}
               {err && <Text role="caption" tone="warning">{err}</Text>}
-              <div className="xl-slot-actions">
-                {ins.kind !== 'builtin' && engine.native && <Button label="Edit" variant="primary" disabled={!!failed} onPress={edit} />}
-                <Button label={ins.bypass ? 'Turn on' : 'Bypass'} on={ins.bypass} onPress={() => onSet({ ...ins, bypass: !ins.bypass })} tip="⌥-click the slot" />
-                <Button label="Replace…" variant="quiet" onPress={() => setOpen('pick')} />
-                <Button label="Remove" variant="quiet" onPress={() => { onRemove(); setOpen(null); }} />
-              </div>
             </div>
           )}
         </Popover>

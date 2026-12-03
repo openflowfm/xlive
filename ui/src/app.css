@@ -296,29 +296,21 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
 .xl-strip[data-stereo] .xl-sec-pan { flex-direction: row; gap: 2px; }
 .xl-strip[data-stereo] .xl-sec-pan .yh-knob { --yh-knob-ring: 28px; }
 
-/* Insert slots, Pro Tools' a–e: thin name plates at the top of every strip. A plug-in reads in the
-   text colour, a built-in in the strip's hue; bypassed ones dim, ones that couldn't load warn. */
+/* Insert slots, Pro Tools' a–e: thin plates at the top of every strip (Zen's InsertSlot), each with
+   its power key, name and remove key. A plug-in sits on an accent plate, a built-in reads in the
+   strip's hue; bypassed ones step back, ones that couldn't load warn. */
 .xl-inserts { gap: 1px; padding: 2px 0; border-top: 0; align-items: stretch; }
 .xl-slot-wrap { display: flex; min-width: 0; }
-.xl-slot {
-  all: unset; box-sizing: border-box; flex: 1; min-width: 0; height: calc(var(--xl-type-micro) + 6px); padding: 0 3px; border-radius: 3px;
-  font-family: var(--font-sans); font-size: var(--xl-type-micro); line-height: calc(var(--xl-type-micro) + 6px); letter-spacing: .02em; text-align: center;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
-  background: var(--surface-2); color: var(--text-1); box-shadow: inset 0 0 0 var(--border-width) var(--border);
-}
-.xl-slot:hover { box-shadow: inset 0 0 0 var(--border-width) var(--border-strong); }
-.xl-slot:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.xl-slot[data-empty] { background: transparent; color: var(--text-4); }
-.xl-slot:not([data-empty]):not([data-plugin]) { color: var(--text-2); }
-.xl-slot[data-plugin] { background: color-mix(in oklab, var(--accent) 16%, var(--surface-2)); }
-.xl-slot[data-bypass] { opacity: .45; text-decoration: line-through; }
-.xl-slot[data-failed] { color: var(--warning); box-shadow: inset 0 0 0 var(--border-width) color-mix(in oklab, var(--warning) 55%, transparent); }
-.xl-slot-blank { flex: none; display: block; cursor: default; background: transparent; box-shadow: none; }
+.xl-slot-wrap .yh-insert { flex: 1; --yh-insert-h: calc(var(--xl-type-micro) + 6px); --yh-insert-key: calc(var(--xl-type-micro) + 4px); border-radius: 3px; }
+.xl-slot-wrap .yh-insert__name { --text-size: var(--xl-type-micro); letter-spacing: .02em; padding: 0 2px; }
+.xl-slot-wrap .yh-insert:not([data-kind='plugin']):not([data-state='empty']) { background: var(--surface-2); }
+.xl-slot-wrap .yh-insert[data-state='bypassed'] { background: transparent; }
+.xl-slot-blank { flex: none; display: block; height: calc(var(--xl-type-micro) + 6px); }
 .xl-slot-panel { width: 280px; padding: var(--space-2); }
 .xl-slot-menu { display: flex; flex-direction: column; gap: var(--space-2); }
 .xl-slot-knobs { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: flex-start; }
 .xl-slot-knobs .yh-knob { --yh-knob-ring: 36px; }
-.xl-slot-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.xl-slot-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 
 /* The insert picker: the console's own effects, then the machine's plug-ins by maker. */
 .xl-pick { display: flex; flex-direction: column; gap: var(--space-2); }

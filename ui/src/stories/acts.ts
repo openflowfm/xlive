@@ -79,7 +79,7 @@ export async function mix(d: Director) {
 
   d.chapter('returns', isApp ? 'Returns and inserts: Audio Units and VST3s on any strip' : 'Returns and inserts, with AU and VST3 in the desktop app');
   await d.drag(labelled('.xl-bus', /^Decay/i), 0, -30, { ms: 900 });
-  await d.click(() => strip(13)?.querySelector('.xl-slot'), { settle: 900 });
+  await d.click(() => strip(13)?.querySelector('.yh-insert__name'), { settle: 900 });
   // The app lists the Mac's Audio Units (and VST3s); the page has the console's own effects.
   await d.click(isApp ? d.named(/^AUDelay/, document, '.xl-pick-row') : d.named('Delay', document, '.xl-pick-row'), { settle: 1200 });
 
