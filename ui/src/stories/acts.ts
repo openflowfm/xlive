@@ -61,7 +61,7 @@ export async function mix(d: Director) {
   await d.click(d.named('Console'), { settle: 900 });
   await d.click(q('.xl-side-toggle'), { settle: 900 });
   d.chapter('play', 'Play it straight off the card, from any marker');
-  await d.click(q('.xl-marker:nth-of-type(3)'), { settle: 500 });
+  await d.click(q('.xl-ov-marker:nth-of-type(3)'), { settle: 500 });
   await d.click(d.named('Play'), { settle: 0 });
   d.mark('playing');
   await d.wait(1800);

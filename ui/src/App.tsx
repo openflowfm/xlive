@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Button, Checkbox, Group, Icon, Modal, Popover, Segmented, Sheet, Stack, StatusDot, Surface, Text, resolveSkin, useSkin, useSystemMode } from '@satoramoto/zen';
 import { backend, isApp, type Dest, type Item, type Location, type Progress } from './backend';
 import { hms, outputBytes } from './engine/core.js';
 import { ThemeChooser } from './Themes';
 import { TrackChooser, UpdateButton, savedTrack, type Track } from './Update';
-import { ConsoleView, Transport } from './Console';
+import { ConsoleView } from './Console';
+import { SessionBar } from './Overview';
 import { Console as WebConsole, loadMix, saveMix, withLinks, type MixEngine as Engine } from './audio/console';
 import { NativeConsole, nativeAvailable } from './audio/native';
 import { overview, stereoHints, type PairStats } from './engine/overview';
+import { envelope, findSongs, timeline, type Timeline } from './engine/songs';
 
 const REPO = 'https://github.com/openflowfm/xlive';
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${(b / 1e6).toFixed(0)} MB`);
@@ -21,7 +23,9 @@ type Status =
   | { kind: 'error'; message: string }
   | { kind: 'note'; message: string };
 
-interface ItemState { sel: Set<number>; names: string[]; levels?: (number | null)[]; wave?: Float32Array[]; stats?: PairStats; links?: Link[]; touched?: boolean }
+interface ItemState { sel: Set<number>; names: string[]; levels?: (number | null)[]; wave?: Float32Array[]; stats?: PairStats; links?: Link[]; touched?: boolean;
+  /** Every channel's loudness across the session, finer than `wave`: the overview and the songs come from it. */
+  tl?: Timeline }
 /** A stereo link: two channels shown and selected as one tile, the first as L. */
 type Link = [number, number];
 
@@ -39,8 +43,27 @@ export function App() {
   // The sessions sidebar folds away (kept for next time), to give the console the width.
   const [sideOpen, setSideOpen] = useState(() => { try { return localStorage.getItem('xlive.side') !== 'closed'; } catch { return true; } });
   const toggleSide = () => setSideOpen((o) => { try { localStorage.setItem('xlive.side', o ? 'closed' : 'open'); } catch { /* not kept */ } return !o; });
+  // The sidebar's width, dragged at its edge (kept for next time).
+  const [sideW, setSideW] = useState(() => { try { const v = Number(localStorage.getItem('xlive.side.w')); return v >= 180 && v <= 420 ? v : 240; } catch { return 240; } });
+  const dragSide = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const x0 = e.clientX, w0 = sideW;
+    let w = w0;
+    document.documentElement.dataset.resizing = 'col';
+    const move = (ev: PointerEvent) => { w = Math.min(420, Math.max(180, Math.round(w0 + ev.clientX - x0))); setSideW(w); };
+    const up = () => {
+      delete document.documentElement.dataset.resizing;
+      try { localStorage.setItem('xlive.side.w', String(w)); } catch { /* not kept */ }
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+    };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+  };
   const [show, setShow] = useState(0); // Channels filter: 0 all, 1 with signal, 2 silent
   const [engine, setEngine] = useState<Engine | null>(null);
+  // The console's strip order, per recording, as dragged (kept like the links, never on the card).
+  const [order, setOrder] = useState<number[]>([]);
+  useEffect(() => { setOrder(cur ? loadOrder(cur.session.id) : []); }, [cur?.session.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // In a browser the page stands in for the desktop the app's frosted window floats over:
   // the worn pack's own stand-in desktop, so glass packs have something to frost.
   const skin = useSkin(), system = useSystemMode();
@@ -74,8 +97,16 @@ export function App() {
     overview(it.session as any, backend.reader(it), {
       stale: () => reading.current !== it.key,
       onPart: (o) => patch(it.key, (s) => ({ ...s, wave: o.wave, stats: o })),
-    }).then((o) => { if (reading.current === it.key) patch(it.key, (s) => ({ ...s, wave: o.wave, stats: o })); else waved.current.delete(it.key); })
-      .catch((e) => { waved.current.delete(it.key); console.warn(e); });
+    }).then((o) => {
+      if (reading.current !== it.key) { waved.current.delete(it.key); return; }
+      patch(it.key, (s) => ({ ...s, wave: o.wave, stats: o }));
+      // Then the finer pass for the session overview and its songs, in the background.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return timeline(it.session as any, backend.reader(it), {
+        stale: () => reading.current !== it.key,
+        onPart: (t) => patch(it.key, (s) => ({ ...s, tl: t })),
+      }).then((t) => { if (reading.current === it.key) patch(it.key, (s) => ({ ...s, tl: t })); else waved.current.delete(it.key); });
+    }).catch((e) => { waved.current.delete(it.key); console.warn(e); });
   }, [patch]);
 
   useEffect(() => {
@@ -148,6 +179,10 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveKey, linkKey]);
   const live = st?.levels ? st.levels.map((v, i) => (v !== null && v > -90 ? i : -1)).filter((i) => i >= 0) : [];
+  // The overview's waveform (every channel with signal, summed) and the songs found in it, once read.
+  const tl = st?.tl, liveKey2 = live.join(','), tlDone = tl?.done ?? 0;
+  const env = useMemo(() => (tl ? envelope(tl, live) : undefined), [tl, tlDone, liveKey2]); // eslint-disable-line react-hooks/exhaustive-deps
+  const songs = useMemo(() => (tl && tl.done === tl.db[0]?.length ? findSongs(tl, live, s?.markers.map((m) => m.seconds)) : []), [tl, tlDone, liveKey2]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const doExport = async () => {
     if (!cur || !st) return;
@@ -179,7 +214,8 @@ export function App() {
   }, [engine, s, view]);
 
   return (
-    <div className="xl-page" data-app={isApp || undefined} data-view={view === 1 ? 'console' : undefined} data-side={sideOpen ? undefined : 'closed'} style={desk ? { background: desk } : undefined}>
+    <div className="xl-page" data-app={isApp || undefined} data-view={view === 1 ? 'console' : undefined} data-side={sideOpen ? undefined : 'closed'}
+      style={{ ...(desk ? { background: desk } : {}), '--xl-side-w': `${sideW}px` } as React.CSSProperties}>
       {/* A control bar after Ableton's: small clusters in sunken wells, readouts in a mono face,
           thin rules between groups, so it holds a lot and still reads calm. */}
       <header className="xl-head xl-compact" data-tauri-drag-region>
@@ -233,6 +269,11 @@ export function App() {
         {isApp && <UpdateButton track={track} />}
       </header>
 
+      {cur && s && (
+        <SessionBar player={engine?.player ?? null} duration={s.duration} markers={s.markers} songs={songs}
+          env={env} finding={!tl || tl.done < (tl.db[0]?.length ?? 0)} />
+      )}
+
       {!isApp && !cur && (
         <div className="xl-intro">
           <Text as="h1" role="display" size="display">Your X-Live card, as DAW stems.</Text>
@@ -245,6 +286,8 @@ export function App() {
           <div className="xl-side-open"><Button label="Open Location" size="cell" variant="secondary" disabled={!backend.canOpen || busy} onPress={open} tip="Open an SD card, a folder of recordings, or one recording's folder" /></div>
           <Sidebar items={items} cur={cur} busy={busy} onSelect={select} />
           {!isApp && <Button label="Try a demo session" variant="quiet" disabled={busy} onPress={() => backend.demo()} />}
+          <i className="xl-side-grip" aria-hidden title="Drag to resize the sidebar" onPointerDown={dragSide}
+            onDoubleClick={() => { setSideW(240); try { localStorage.removeItem('xlive.side.w'); } catch { /* not kept */ } }} />
         </nav>
 
         {!cur || !s || !st ? (
@@ -256,6 +299,7 @@ export function App() {
                 hidden={live.filter((c) => off.includes(c) && !(st.links ?? []).some(([a, b]) => b === c && off.includes(a)))
                   .map((c) => { const p = (st.links ?? []).find(([a]) => a === c); return p ? [p[0], p[1]] : [c]; })}
                 onChange={() => saveSoon(engine, s.id)}
+                order={order} onOrder={(o) => { setOrder(o); saveOrder(s.id, o); }}
                 stems={st.sel}
                 onStem={(cs, on) => patch(cur.key, (x) => { const sel = new Set(x.sel); for (const c of cs) { if (on) sel.add(c); else sel.delete(c); } return { ...x, sel, touched: true }; })}
                 onName={(c, v) => patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; return { ...x, names }; })} /> : (
@@ -268,13 +312,6 @@ export function App() {
           </section>
         )}
       </Surface>
-
-      {/* The footer is the transport and nothing else. */}
-      {cur && s && (
-        <footer className="xl-foot xl-compact">
-          <Transport engine={engine} markers={s.markers} duration={s.duration} />
-        </footer>
-      )}
 
       {sheet === 'settings' && (
         <Sheet title={isApp ? 'Settings' : 'Theme'} side="right" modal onClose={() => setSheet(null)}>
@@ -426,6 +463,13 @@ function loadHidden(id: string): number[] | null {
 }
 function saveHidden(id: string, off: number[]) {
   try { localStorage.setItem(`xlive.hidden.${id}`, JSON.stringify(off)); } catch { /* not kept */ }
+}
+
+function loadOrder(id: string): number[] {
+  try { const v = JSON.parse(localStorage.getItem(`xlive.order.${id}`) ?? '[]'); return Array.isArray(v) ? v.filter((c) => Number.isInteger(c)) : []; } catch { return []; }
+}
+function saveOrder(id: string, order: number[]) {
+  try { if (order.length) localStorage.setItem(`xlive.order.${id}`, JSON.stringify(order)); else localStorage.removeItem(`xlive.order.${id}`); } catch { /* not kept */ }
 }
 
 function loadLinks(id: string): Link[] {
