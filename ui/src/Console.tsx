@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Fader, InsertSlot, Knob, Popover, SearchField, Surface, Text } from '@satoramoto/zen';
 import {
@@ -597,7 +598,9 @@ const PARTS: [Part, string][] = [['inserts', 'Inserts'], ['dyn', 'Dynamics'], ['
 interface Move { chans: number[]; group?: number; label: string; x: number; y: number; line: number | null; into?: number; ok: boolean }
 
 /** The console: an input module for every channel with signal, the return tracks, and the master. */
-export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, order, onOrder }: {
+export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, order, onOrder, toolSlot }: {
+  /** Where the console's own controls go (a slot in the app bar); without one they get a row above the strips. */
+  toolSlot?: HTMLElement | null;
   engine: MixEngine; live: number[]; onChange(): void; onName(c: number, name: string): void;
   /** Channels with signal unchecked in the Channels view, so not shown (a pair as one), to show again. */
   hidden?: number[][];
@@ -931,41 +934,46 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
   const [viewOpen, setViewOpen] = useState(false);
   const viewAnchor = useRef<HTMLSpanElement>(null);
 
+  const hint = 'Click strips to select, ⇧ a range, ⌘ more; drag a name to move it. Right-click for more.';
+  // The console's own controls: grouping, hidden channels, returns, view, track width. They sit in the
+  // app bar (toolSlot) so the strips get the whole height; with no slot, a thin row above the strips.
+  const bar = (
+    <div className="xl-ctools" role="toolbar" aria-label="Console" data-slot={toolSlot ? true : undefined}>
+      {selShown.length > 0
+        ? <Text role="caption" tone="secondary" tabular className="xl-ctools-hint" title={hint}>{selShown.length} sel</Text>
+        : <Button label="i" size="icon" variant="quiet" name="Selecting strips" tip={hint} />}
+      {selShown.length > 1 && <Button label={`Group ${selShown.length}`} variant="primary" onPress={groupSel} tip="⌘G" />}
+      {inGroup && <Button label="Ungroup" variant="quiet" onPress={ungroupSel} tip="⇧⌘G" />}
+      {selShown.length > 0 && <Button label="Clear" variant="quiet" onPress={() => setSel([])} tip="Esc" />}
+      {hidden && hidden.length > 0 && onStem && <HiddenChip engine={engine} hidden={hidden} onShow={(cs) => onStem(cs, true)} />}
+      {engine.returns.length < MAX_RETURNS && (
+        <Button label="+ Return" variant="quiet" onPress={() => { engine.addReturn(); changed(); }} tip="Add a return track" />
+      )}
+      <span ref={viewAnchor} className="xl-view-chip">
+        <Button label={hide.length ? `View ${PARTS.length - hide.length}/${PARTS.length}` : 'View'} symbol="caret" variant="quiet" popup="menu" expanded={viewOpen}
+          onPress={() => setViewOpen((o) => !o)} tip="Which parts of the strips show" />
+        {viewOpen && (
+          <Popover anchor={viewAnchor} label="Show on the strips" role="dialog" className="xl-panel xl-view-panel" onDismiss={() => setViewOpen(false)}>
+            <Text role="caption" tone="muted">Show on the strips</Text>
+            {PARTS.map(([p, label]) => <Checkbox key={p} checked={!hide.includes(p)} onChange={(on) => toggle(p, on)}>{label}</Checkbox>)}
+            <Button label="Faders fill the height" variant="quiet" disabled={lowerSet.value <= 0} onPress={() => lowerSet.set(0)} tip="Or double-click the line above the faders" />
+          </Popover>
+        )}
+      </span>
+      <label className="xl-ctools-width" title={`Track width ${track.value} px (or drag any strip's right edge)`}>
+        <span aria-hidden>↔</span>
+        <input type="range" min={56} max={160} step={2} value={track.value} aria-label="Track width" onChange={(e) => track.set(+e.target.value)} />
+      </label>
+    </div>
+  );
+  const tools = toolSlot ? createPortal(bar, toolSlot) : bar;
+
   return (
     <Layout.Provider value={layout}>
     <div ref={consoleRef} className="xl-console" data-grouped={engine.groups.length ? true : undefined} data-dragging={dragging || undefined} data-moving={move ? true : undefined}
       data-hide={hide.join(' ') || undefined}
       style={{ '--xl-lower': `${lower}px`, '--xl-track': `${track.value}px` } as React.CSSProperties}>
-      {/* The console's own bar, above the strips so it never covers them: grouping, returns, view, track width. */}
-      <div className="xl-ctools" role="toolbar" aria-label="Console">
-        <Text role="caption" tone={selShown.length ? 'secondary' : 'muted'} className="xl-ctools-hint">
-          {selShown.length ? `${selShown.length} selected` : 'Click strips to select, ⇧ a range, ⌘ more; drag a name to move it'}
-        </Text>
-        <Button label={selShown.length ? `Group ${selShown.length}` : 'Group'} variant={selShown.length ? 'primary' : 'quiet'} disabled={!selShown.length} onPress={groupSel} tip="⌘G" />
-        {inGroup && <Button label="Ungroup" variant="quiet" onPress={ungroupSel} tip="⇧⌘G" />}
-        {selShown.length > 0 && <Button label="Clear" variant="quiet" onPress={() => setSel([])} tip="Esc" />}
-        {hidden && hidden.length > 0 && onStem && <HiddenChip engine={engine} hidden={hidden} onShow={(cs) => onStem(cs, true)} />}
-        <span className="xl-ctools-fill" />
-        {engine.returns.length < MAX_RETURNS && (
-          <Button label="+ Return" variant="quiet" onPress={() => { engine.addReturn(); changed(); }} tip="Add a return track" />
-        )}
-        <span ref={viewAnchor} className="xl-view-chip">
-          <Button label={hide.length ? `View · ${PARTS.length - hide.length}/${PARTS.length}` : 'View'} symbol="caret" variant="quiet" popup="menu" expanded={viewOpen}
-            onPress={() => setViewOpen((o) => !o)} tip="Which parts of the strips show" />
-          {viewOpen && (
-            <Popover anchor={viewAnchor} label="Show on the strips" role="dialog" className="xl-panel xl-view-panel" onDismiss={() => setViewOpen(false)}>
-              <Text role="caption" tone="muted">Show on the strips</Text>
-              {PARTS.map(([p, label]) => <Checkbox key={p} checked={!hide.includes(p)} onChange={(on) => toggle(p, on)}>{label}</Checkbox>)}
-              <Button label="Faders fill the height" variant="quiet" disabled={lowerSet.value <= 0} onPress={() => lowerSet.set(0)} tip="Or double-click the line above the faders" />
-            </Popover>
-          )}
-        </span>
-        <label className="xl-ctools-width" title="Track width (or drag any strip's right edge)">
-          <span aria-hidden>|↔|</span>
-          <input type="range" min={56} max={160} step={2} value={track.value} aria-label="Track width" onChange={(e) => track.set(+e.target.value)} />
-          <Text role="caption" tone="muted" tabular>{track.value} px</Text>
-        </label>
-      </div>
+      {tools}
       {/* One scroller for the whole console, both ways; the strips never scroll on their own. */}
       <div className="xl-console-body" ref={bodyRef}
         onScroll={(e) => { const b = e.currentTarget; atBottom.current = b.scrollTop + b.clientHeight >= b.scrollHeight - 2; }}>
