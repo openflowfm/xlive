@@ -40,6 +40,7 @@ export function App() {
   const [track, setTrack] = useState<Track>(savedTrack);
   const busy = status.kind === 'running';
   const [view, setView] = useState(0); // 0: Channels (export), 1: Console (mix)
+  const [toolSlot, setToolSlot] = useState<HTMLElement | null>(null); // the console's controls go here, in the app bar
   // The sessions sidebar folds away (kept for next time), to give the console the width.
   const [sideOpen, setSideOpen] = useState(() => { try { return localStorage.getItem('xlive.side') !== 'closed'; } catch { return true; } });
   const toggleSide = () => setSideOpen((o) => { try { localStorage.setItem('xlive.side', o ? 'closed' : 'open'); } catch { /* not kept */ } return !o; });
@@ -240,6 +241,7 @@ export function App() {
           </>
         ) : null}
         <span className="xl-head-fill" data-tauri-drag-region />
+        {cur && s && st && view === 1 && engine && <span ref={setToolSlot} className="xl-head-tools" />}
         {cur && s && st && (
           <>
             <Segmented label="View" items={['Channels', 'Console']} index={view} onChange={setView} />
@@ -299,7 +301,7 @@ export function App() {
                 hidden={live.filter((c) => off.includes(c) && !(st.links ?? []).some(([a, b]) => b === c && off.includes(a)))
                   .map((c) => { const p = (st.links ?? []).find(([a]) => a === c); return p ? [p[0], p[1]] : [c]; })}
                 onChange={() => saveSoon(engine, s.id)}
-                order={order} onOrder={(o) => { setOrder(o); saveOrder(s.id, o); }}
+                order={order} onOrder={(o) => { setOrder(o); saveOrder(s.id, o); }} toolSlot={toolSlot}
                 stems={st.sel}
                 onStem={(cs, on) => patch(cur.key, (x) => { const sel = new Set(x.sel); for (const c of cs) { if (on) sel.add(c); else sel.delete(c); } return { ...x, sel, touched: true }; })}
                 onName={(c, v) => patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; return { ...x, names }; })} /> : (
