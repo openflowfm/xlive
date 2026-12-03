@@ -157,6 +157,17 @@ function GR({ db, label = 'GR' }: { db: number; label?: string }) {
   );
 }
 
+/** A strip section's header: its printed name and its IN key, as on the master's sections,
+ *  so the EQ and the compressor each switch in and out for an A/B without a row of their own. */
+function SecHead({ name, on, onToggle, tip }: { name: string; on: boolean; onToggle(on: boolean): void; tip: string }) {
+  return (
+    <div className="xl-sechead" data-off={!on || undefined}>
+      <span>{name}</span>
+      <Key label="IN" on={on} onToggle={onToggle} tip={tip} />
+    </div>
+  );
+}
+
 /** One band of a strip, between printed lines, its name at the right edge (88R style). */
 function Band({ name, children, className, off }: { name?: string; children: React.ReactNode; className?: string; off?: boolean }) {
   return <div className={`xl-band${className ? ` ${className}` : ''}`} data-band={name} data-off={off || undefined}>{children}</div>;
@@ -336,22 +347,20 @@ interface BusOf { g: GroupState; onName(name: string): void; onFold(): void }
 
 /**
  * One input module after a Neve 88R: two staggered columns of knobs between printed band lines
- * (IN, DYN, HF, MF, the EQ key, LF, SEND), then pan; under the split STEM, mute and solo, a fader
- * with its meter, and the scribble strip. Pro Tools' insert slots sit on top.
+ * (IN; DYN and EQ, each under a header with its IN key; SEND), then pan; under the split mute and
+ * solo, a fader with its meter, and the scribble strip. Pro Tools' insert slots sit on top.
  */
-function Strip({ engine, c, x, rows, returns, level, gr, eq, set, bus, selected, onSelect, pair, stem, onStem }: {
+function Strip({ engine, c, x, rows, returns, level, gr, eq, set, bus, selected, onSelect, pair }: {
   engine: MixEngine; c: number; x: StripState; rows: number; returns: ReturnState[]; level: number; gr: number; set(p: Partial<StripState>): void;
   /** How hard each EQ band is working (LF, MF, HF), from the engine; absent, it's judged from the gain and the level. */
   eq?: [number, number, number];
   bus?: BusOf; selected?: boolean; onSelect?(e: React.MouseEvent): void;
   /** A linked stereo pair: its R channel, R's meter, R's name, and how to name both at once. */
   pair?: StereoPair;
-  /** Whether this channel goes out as a stem (the Channels view's selection). */
-  stem?: boolean; onStem?(on: boolean): void;
 }) {
   const nums = pair ? `${c + 1}${pair.r === c + 1 ? '–' : '+'}${pair.r + 1}` : `${c + 1}`;
   const who = bus ? `${bus.g.name || 'Group'} bus` : `channel ${nums}`;
-  const eqOn = x.eqOn ?? true;
+  const eqOn = x.eqOn ?? true, compOn = x.compOn ?? true;
   // The knobs' glow: each band by how far it moves the level, the comp by its gain reduction,
   // the gain and sends by the signal through them.
   const live = level > 0.02 ? 1 : 0;
@@ -372,10 +381,12 @@ function Strip({ engine, c, x, rows, returns, level, gr, eq, set, bus, selected,
             <Key label="Ø" on={!!x.phase} onToggle={(on) => set({ phase: on })} tip="Polarity" />
           </span>
         </Band>
-        <Band name="DYN">
-          <GR db={gr} />
-          <K label="Comp" value={x.comp} min={0} max={100} step={2} hue={3} size="lg" glow={gr / 12} text={x.comp ? `${x.comp}` : 'off'} onChange={(v) => set({ comp: v })} />
+        <SecHead name="Dyn" on={compOn} onToggle={(on) => set({ compOn: on })} tip={`Compressor in (${who})`} />
+        <Band className="xl-band-dyn" off={!compOn}>
+          <GR db={compOn ? gr : 0} />
+          <K label="Comp" value={x.comp} min={0} max={100} step={2} hue={3} size="lg" glow={compOn ? gr / 12 : 0} text={x.comp ? `${x.comp}${compOn ? '' : ' (out)'}` : 'off'} onChange={(v) => set({ comp: v })} />
         </Band>
+        <SecHead name="EQ" on={eqOn} onToggle={(on) => set({ eqOn: on })} tip={`EQ in (${who})`} />
         <Band name="HF" className="xl-eqband" off={!eqOn}>
           <K label="Gain" value={x.high} min={-18} max={18} step={0.5} center hue={1} size="lg" glow={gHf} text={db(x.high)} onChange={(v) => set({ high: v })} />
           <KF label="kHz" hz={x.hfFreq ?? 8000} lo={1500} hi={18000} hue={1} glow={gHf * 0.6} onChange={(v) => set({ hfFreq: v })} />
@@ -387,7 +398,6 @@ function Strip({ engine, c, x, rows, returns, level, gr, eq, set, bus, selected,
             <K label="Q" value={x.mfQ ?? 0.7} min={0.3} max={4} step={0.1} hue={1} size="xs" text={`${(x.mfQ ?? 0.7).toFixed(1)}`} onChange={(v) => set({ mfQ: v })} />
           </span>
         </Band>
-        <div className="xl-keys-row"><Key label="EQ" on={eqOn} hue="green" onToggle={(on) => set({ eqOn: on })} tip="EQ in" /></div>
         <Band name="LF" className="xl-eqband" off={!eqOn}>
           <K label="Gain" value={x.low} min={-18} max={18} step={0.5} center hue={1} size="lg" glow={gLf} text={db(x.low)} onChange={(v) => set({ low: v })} />
           <KF label="Hz" hz={x.lfFreq ?? 100} lo={30} hi={450} hue={1} glow={gLf * 0.6} onChange={(v) => set({ lfFreq: v })} />
@@ -408,7 +418,6 @@ function Strip({ engine, c, x, rows, returns, level, gr, eq, set, bus, selected,
       </div>
       <div className="xl-lower">
         <div className="xl-strip-keys">
-          {onStem ? <Key label="STEM" on={!!stem} hue="red" wide tip={`Export ${who} as a stem`} onToggle={onStem} /> : <span className="xl-key-gap" />}
           <div className="xl-strip-ms">
             <Key label="MUTE" on={x.mute} tip={`Mute ${who}`} onToggle={(on) => set({ mute: on })} />
             <Key label="SOLO" on={x.solo} hue="green" tip={`Solo ${who}`} onToggle={(on) => set({ solo: on })} />
@@ -498,7 +507,6 @@ function Return({ engine, r, x, rows, level, count, set, onRemove }: {
       </div>
       <div className="xl-lower">
         <div className="xl-strip-keys">
-          <span className="xl-key-gap" />
           <div className="xl-strip-ms">
             <Key label="MUTE" on={x.mute} tip={`Mute ${name}`} onToggle={(on) => set({ mute: on })} />
             {count > 1 && <Button label="×" size="icon" variant="quiet" name={`Remove ${name}`} tip={`Remove ${name}`} onPress={onRemove} />}
@@ -602,11 +610,12 @@ function Master({ m, rows, meters, set }: { m: MasterState; rows: number; meters
 }
 
 /** The console: an input module for every channel with signal, the return tracks, and the master. */
-export function ConsoleView({ engine, live, onChange, onName, stems, onStem, hidden }: {
+export function ConsoleView({ engine, live, onChange, onName, onStem, hidden }: {
   engine: MixEngine; live: number[]; onChange(): void; onName(c: number, name: string): void;
   /** Channels with signal unchecked in the Channels view, so not shown (a pair as one), to show again. */
   hidden?: number[][];
-  /** The channels going out as stems, and how to change that (the Channels view's selection). */
+  /** The channels going out as stems, and how to change that (the Channels view's selection):
+   *  the console only uses it to bring hidden channels back; groups mark the rest. */
   stems?: Set<number>; onStem?(channels: number[], on: boolean): void;
 }) {
   const [, bump] = useState(0);
@@ -657,7 +666,6 @@ export function ConsoleView({ engine, live, onChange, onName, stems, onStem, hid
     return (
       <Strip key={c} engine={engine} c={c} x={engine.strips[c]} rows={rows} returns={engine.returns} level={meters.strips[c] ?? 0} gr={meters.gr[c] ?? 0} eq={meters.eq[c]} set={set(c)}
         selected={sel.includes(c)} onSelect={(e) => select(c, e)}
-        stem={stems ? stems.has(c) : undefined} onStem={onStem ? (on) => onStem(r === undefined ? [c] : [c, r], on) : undefined}
         pair={r === undefined ? undefined : { r, level: meters.strips[r] ?? 0, name: engine.strips[r].name, rename: renamePair(c, r) }} />
     );
   };
@@ -696,20 +704,24 @@ export function ConsoleView({ engine, live, onChange, onName, stems, onStem, hid
   // Layout: the split between knobs and faders (drag the line), and how wide a track is.
   const lower = useStored('xlive.console.lower', 190);
   const track = useStored('xlive.console.track', 80);
-  const consoleRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null), rackRef = useRef<HTMLDivElement>(null);
+  const [dragging, setDragging] = useState(false);
   const dragSplit = (e: React.PointerEvent) => {
-    const el = consoleRef.current; if (!el) return;
+    const body = bodyRef.current, rack = rackRef.current; if (!body || !rack) return;
     e.preventDefault();
-    const bottom = el.getBoundingClientRect().bottom;
-    const move = (ev: PointerEvent) => lower.set(clamp(Math.round(bottom - ev.clientY), 150, Math.max(160, el.clientHeight - 200)));
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    setDragging(true);
+    // Measured from the rack's foot, where every fader section ends; the knobs keep at least 120 px
+    // of the visible height, and past that the whole console scrolls.
+    const bottom = rack.getBoundingClientRect().bottom;
+    const move = (ev: PointerEvent) => lower.set(clamp(Math.round(bottom - ev.clientY), 150, Math.max(160, body.clientHeight - 120)));
+    const up = () => { setDragging(false); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
   };
 
   return (
-    <div className="xl-console" ref={consoleRef} data-grouped={engine.groups.length ? true : undefined}
+    <div className="xl-console" data-grouped={engine.groups.length ? true : undefined} data-dragging={dragging || undefined}
       style={{ '--xl-lower': `${lower.value}px`, '--xl-track': `${track.value}px` } as React.CSSProperties}>
-      {/* The console's own bar, above the strips so it never covers them: grouping, track width. */}
+      {/* The console's own bar, above the strips so it never covers them: grouping, returns, track width. */}
       <div className="xl-ctools" role="toolbar" aria-label="Console">
         <Text role="caption" tone={sel.length ? 'secondary' : 'muted'} className="xl-ctools-hint">
           {sel.length ? `${sel.length} channel${sel.length === 1 ? '' : 's'} selected` : 'Click channel numbers to select; ⇧ a range, ⌘ more'}
@@ -718,28 +730,31 @@ export function ConsoleView({ engine, live, onChange, onName, stems, onStem, hid
         {sel.length > 0 && <Button label="Clear" variant="quiet" onPress={() => setSel([])} tip="Esc" />}
         {hidden && hidden.length > 0 && onStem && <HiddenChip engine={engine} hidden={hidden} onShow={(cs) => onStem(cs, true)} />}
         <span className="xl-ctools-fill" />
+        {engine.returns.length < MAX_RETURNS && (
+          <Button label="+ Return" variant="quiet" onPress={() => { engine.addReturn(); changed(); }} tip="Add a return track" />
+        )}
         <label className="xl-ctools-width" title="Track width">
           <span aria-hidden>|↔|</span>
           <input type="range" min={64} max={120} step={2} value={track.value} aria-label="Track width" onChange={(e) => track.set(+e.target.value)} />
           <Text role="caption" tone="muted" tabular>{track.value} px</Text>
         </label>
       </div>
-      <div className="xl-console-body">
-        <div className="xl-strips">{blocks}</div>
-        <div className="xl-bus">
-          {engine.returns.map((x, r) => (
-            <Return key={r} engine={engine} r={r} x={x} rows={rows} level={meters.returns[r] ?? 0} count={engine.returns.length} set={setR(r)}
-              onRemove={() => { engine.removeReturn(r); changed(); }} />
-          ))}
-          {engine.returns.length < MAX_RETURNS && (
-            <button type="button" className="xl-add-return" title="Add a return track" aria-label="Add a return track" onClick={() => { engine.addReturn(); changed(); }}>+</button>
-          )}
-          <Master m={engine.masterState} rows={rows} meters={meters} set={setM} />
+      {/* One scroller for the whole console, both ways; the strips never scroll on their own. */}
+      <div className="xl-console-body" ref={bodyRef}>
+        <div className="xl-rack" ref={rackRef}>
+          <div className="xl-strips">{blocks}</div>
+          <div className="xl-bus">
+            {engine.returns.map((x, r) => (
+              <Return key={r} engine={engine} r={r} x={x} rows={rows} level={meters.returns[r] ?? 0} count={engine.returns.length} set={setR(r)}
+                onRemove={() => { engine.removeReturn(r); changed(); }} />
+            ))}
+            <Master m={engine.masterState} rows={rows} meters={meters} set={setM} />
+          </div>
+          <div className="xl-split" role="separator" aria-orientation="horizontal" aria-label="Knobs and faders: drag to resize" tabIndex={0}
+            aria-valuenow={lower.value} aria-valuemin={150} onPointerDown={dragSplit}
+            onKeyDown={(e) => { if (e.key === 'ArrowUp') lower.set(lower.value + 10); if (e.key === 'ArrowDown') lower.set(Math.max(150, lower.value - 10)); }}
+            onDoubleClick={() => lower.set(190)} title="Drag to give the faders or the knobs more room (double-click resets)" />
         </div>
-        <div className="xl-split" role="separator" aria-orientation="horizontal" aria-label="Knobs and faders: drag to resize" tabIndex={0}
-          aria-valuenow={lower.value} aria-valuemin={150} onPointerDown={dragSplit}
-          onKeyDown={(e) => { if (e.key === 'ArrowUp') lower.set(lower.value + 10); if (e.key === 'ArrowDown') lower.set(Math.max(150, lower.value - 10)); }}
-          onDoubleClick={() => lower.set(190)} title="Drag for more knobs or more fader (double-click resets)" />
       </div>
     </div>
   );
