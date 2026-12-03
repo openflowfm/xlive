@@ -3,7 +3,7 @@ import { Button, Checkbox, Group, Icon, Modal, Popover, Segmented, Sheet, Stack,
 import { backend, isApp, type Dest, type Item, type Location, type Progress } from './backend';
 import { hms, outputBytes } from './engine/core.js';
 import { ThemeChooser } from './Themes';
-import { UpdateButton } from './Update';
+import { TrackChooser, UpdateButton, savedTrack, type Track } from './Update';
 import { ConsoleView, Transport } from './Console';
 import { Console as WebConsole, loadMix, saveMix, withLinks, type MixEngine as Engine } from './audio/console';
 import { NativeConsole, nativeAvailable } from './audio/native';
@@ -33,6 +33,7 @@ export function App() {
   const [dest, setDest] = useState<Dest>('desktop');
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
   const [sheet, setSheet] = useState<'settings' | 'how' | null>(null);
+  const [track, setTrack] = useState<Track>(savedTrack);
   const busy = status.kind === 'running';
   const [view, setView] = useState(0); // 0: Channels (export), 1: Console (mix)
   // The sessions sidebar folds away (kept for next time), to give the console the width.
@@ -227,9 +228,9 @@ export function App() {
         )}
         <i className="xl-rule" />
         <Button label="?" size="icon" variant="quiet" name="How it works" tip="How it works" onPress={() => setSheet('how')} />
-        <Button label="Theme" variant="quiet" popup="dialog" onPress={() => setSheet('settings')} />
+        <Button label={isApp ? 'Settings' : 'Theme'} variant="quiet" popup="dialog" onPress={() => setSheet('settings')} />
         {!isApp && <Downloads />}
-        {isApp && <UpdateButton />}
+        {isApp && <UpdateButton track={track} />}
       </header>
 
       {!isApp && !cur && (
@@ -276,8 +277,19 @@ export function App() {
       )}
 
       {sheet === 'settings' && (
-        <Sheet title="Theme" side="right" modal onClose={() => setSheet(null)}>
-          <ThemeChooser />
+        <Sheet title={isApp ? 'Settings' : 'Theme'} side="right" modal onClose={() => setSheet(null)}>
+          <Stack gap={5}>
+            {isApp && (
+              <Stack gap={2}>
+                <Text role="label">Updates</Text>
+                <TrackChooser track={track} onChange={setTrack} />
+              </Stack>
+            )}
+            <Stack gap={2}>
+              {isApp && <Text role="label">Theme</Text>}
+              <ThemeChooser />
+            </Stack>
+          </Stack>
         </Sheet>
       )}
       {sheet === 'how' && <How onClose={() => setSheet(null)} />}

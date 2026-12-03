@@ -4,8 +4,15 @@
 # - A `vX.Y.Z` tag (matching src-tauri/tauri.conf.json) builds both and opens a DRAFT release with
 #   them. Publishing the draft (by hand) makes it GitHub's latest release, which is where the web
 #   app's "Get the app" button looks (ui/src/App.tsx, Downloads).
+# - Every merge to main builds the Latest track: .github/workflows/latest.yml calls this with
+#   track: latest. Same signing and notarisation, versioned one patch ahead of tauri.conf.json with
+#   the run number as a prerelease (0.1.1 -> 0.1.2-latest.42), and published to the rolling
+#   `latest-build` prerelease, whose latest.json is what apps on the Latest track read. A prerelease
+#   is never GitHub's latest release, so Stable apps, "Get the app" and openflow.fm/xlive/ only ever
+#   see tagged releases.
 # - Running it by hand (Actions → release → Run workflow, any branch) builds the same and keeps the
-#   files as run artifacts, with no release. Without the signing secrets a manual run still builds,
+#   files as run artifacts, with no release. Choosing track: latest there builds a Latest-track
+#   version and, from main only, publishes it. Without the signing secrets a manual run still builds,
 #   unsigned, and says so; a tag refuses to.
 #
 # macOS needs these repository secrets, the same names the other openflowfm apps use:
@@ -31,6 +38,17 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      track:
+        description: 'stable (a manual build, kept as run artifacts) or latest (a Latest-track build; published from main)'
+        type: choice
+        options: [stable, latest]
+        default: stable
+  workflow_call:
+    inputs:
+      track:
+        type: string
+        default: latest
 
 permissions:
   contents: write
@@ -48,11 +66,18 @@ jobs:
 
       - name: What this run builds
         id: plan
+        env:
+          TRACK: ${{ inputs.track }}
         run: |
           set -eu
           version=$(node -p "require('./src-tauri/tauri.conf.json').version")
           kind=manual
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
+          if [ "${TRACK:-}" = latest ]; then
+            # One patch ahead of the last stable, so it sorts above it, and below the next one.
+            IFS=. read -r ma mi pa <<< "$version"
+            version="$ma.$mi.$((pa + 1))-latest.$GITHUB_RUN_NUMBER"
+            kind=latest
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
             if ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               echo "::error::$GITHUB_REF_NAME is not a release tag (vX.Y.Z)."
               exit 1
@@ -88,13 +113,13 @@ jobs:
             exit 0
           fi
           for name in "${missing[@]}"; do
-            if [ "$KIND" = release ]; then
+            if [ "$KIND" != manual ]; then
               echo "::error::the $name secret is not set on this repository."
             else
               echo "::warning::the $name secret is not set on this repository: this Mac build will be unsigned and not notarised."
             fi
           done
-          if [ "$KIND" = release ]; then exit 1; fi
+          if [ "$KIND" != manual ]; then exit 1; fi
           echo "signed=false" >> "$GITHUB_OUTPUT"
 
       - name: Whether this build makes updates
@@ -105,7 +130,7 @@ jobs:
         run: |
           set -eu
           if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            if [ "$KIND" = release ]; then echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set: a release without it would strand installed apps."; exit 1; fi
+            if [ "$KIND" != manual ]; then echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set: a release without it would strand installed apps."; exit 1; fi
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set: no update bundles this time."
             echo "updates=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -189,7 +214,7 @@ jobs:
         run: |
           set -eu
           if [ "$SIGNED" != true ]; then export APPLE_SIGNING_IDENTITY=-; fi
-          config="{\"bundle\":{\"createUpdaterArtifacts\":$UPDATES,\"macOS\":{\"bundleVersion\":\"$GITHUB_RUN_NUMBER\"}}}"
+          config="{\"version\":\"$VERSION\",\"bundle\":{\"createUpdaterArtifacts\":$UPDATES,\"macOS\":{\"bundleVersion\":\"$GITHUB_RUN_NUMBER\"}}}"
           build() { npx tauri build --target universal-apple-darwin --bundles app,dmg --config "$config"; }
           if ! build; then
             echo "::warning::tauri build failed once (often the disk image's detach); trying again."
@@ -257,6 +282,7 @@ jobs:
     env:
       VERSION: ${{ needs.guard.outputs.version }}
       UPDATES: ${{ needs.guard.outputs.updates }}
+      KIND: ${{ needs.guard.outputs.kind }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -283,7 +309,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -eu
-          npx tauri build --bundles nsis,msi --config "{\"bundle\":{\"createUpdaterArtifacts\":$UPDATES}}"
+          # MSI versions must be numeric, so a Latest build (0.1.2-latest.42) makes the NSIS setup
+          # only, which is also what the updater installs.
+          bundles=nsis,msi
+          if [ "$KIND" = latest ]; then bundles=nsis; fi
+          npx tauri build --bundles "$bundles" --config "{\"version\":\"$VERSION\",\"bundle\":{\"createUpdaterArtifacts\":$UPDATES}}"
           set -x
           mkdir -p release
           cp src-tauri/target/release/bundle/nsis/*-setup.exe "release/xlive-flow_${VERSION}_x64-setup.exe"
@@ -291,7 +321,7 @@ jobs:
           if [ "$UPDATES" = true ]; then
             cp src-tauri/target/release/bundle/nsis/*-setup.exe.sig "release/xlive-flow_${VERSION}_x64-setup.exe.sig"
           fi
-          cp src-tauri/target/release/bundle/msi/*.msi "release/xlive-flow_${VERSION}_x64.msi"
+          if [ "$KIND" != latest ]; then cp src-tauri/target/release/bundle/msi/*.msi "release/xlive-flow_${VERSION}_x64.msi"; fi
 
       - uses: actions/upload-artifact@v7
         with:
@@ -344,3 +374,70 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --draft --title "xlive[flow] $GITHUB_REF_NAME" \
             --notes "Desktop builds of xlive[flow]. Or use it in your browser: https://openflowfm.github.io/xlive/" \
             "${files[@]}"
+
+  # The Latest track: one rolling prerelease, `latest-build`, moved to this commit and refilled.
+  # New files go up before the old ones come down, and latest.json is replaced in one upload, so an
+  # app checking mid-publish sees either the previous build or this one, never a broken link.
+  publish-latest:
+    needs: [guard, mac, windows]
+    if: needs.guard.outputs.kind == 'latest' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: publish-latest
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.guard.outputs.version }}
+      TAG: latest-build
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: latest.json
+        env:
+          BASE: ${{ github.server_url }}/${{ github.repository }}/releases/download/latest-build
+        run: |
+          set -eux
+          mac="xlive-flow_${VERSION}_universal.app.tar.gz"
+          win="xlive-flow_${VERSION}_x64-setup.exe"
+          jq -n --arg version "$VERSION" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg notes "Latest build of main at ${GITHUB_SHA:0:7}: ${{ github.server_url }}/${{ github.repository }}/commits/$GITHUB_SHA" \
+            --arg mac "$BASE/$mac" --rawfile macsig "assets/$mac.sig" \
+            --arg win "$BASE/$win" --rawfile winsig "assets/$win.sig" \
+            '{version: $version, notes: $notes, pub_date: $date, platforms: {
+               "darwin-aarch64": {url: $mac, signature: $macsig},
+               "darwin-x86_64": {url: $mac, signature: $macsig},
+               "windows-x86_64": {url: $win, signature: $winsig}}}' > assets/latest.json
+          cat assets/latest.json
+
+      - name: Move the tag
+        run: |
+          set -eux
+          if gh api "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          else
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" >/dev/null
+          fi
+
+      - name: Publish
+        run: |
+          set -eux
+          R=(-R "$GITHUB_REPOSITORY")
+          title="xlive[flow] latest ($VERSION)"
+          notes="The Latest track: a signed, notarised build of every change merged to main, newest first and less tested than a numbered release. Built from ${GITHUB_SHA:0:7}. Installed apps get it by choosing Settings → Release track → Latest. For numbered releases, see the latest release instead."
+          if gh release view "$TAG" "${R[@]}" >/dev/null 2>&1; then
+            gh release edit "$TAG" "${R[@]}" --prerelease --latest=false --title "$title" --notes "$notes"
+          else
+            gh release create "$TAG" "${R[@]}" --prerelease --latest=false --verify-tag --title "$title" --notes "$notes"
+          fi
+          old=$(gh release view "$TAG" "${R[@]}" --json assets --jq '.assets[].name')
+          files=()
+          while IFS= read -r f; do files+=("$f"); done < <(find assets -type f ! -name latest.json | sort)
+          gh release upload "$TAG" "${R[@]}" --clobber "${files[@]}"
+          gh release upload "$TAG" "${R[@]}" --clobber assets/latest.json
+          keep=$(cd assets && ls)
+          for name in $old; do
+            grep -qxF "$name" <<< "$keep" || gh release delete-asset "$TAG" "$name" "${R[@]}" -y
+          done
