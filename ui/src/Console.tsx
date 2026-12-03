@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Fader, InsertSlot, Knob, Popover, SearchField, Surface, Text } from '@satoramoto/zen';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Button, Checkbox, Fader, InsertSlot, Knob, Popover, SearchField, Surface, Text } from '@satoramoto/zen';
 import {
   BUILTINS, MAX_RETURNS, SLOTS, builtin, faderDb, letter, pairName, uid,
   type BuiltinId, type GroupState, type InsertState, type MasterState, type MixEngine, type ReturnState, type StripState,
 } from './audio/mix';
 import { plugins, type PluginInfo } from './audio/native';
-import { hms } from './engine/core.js';
 import './knobs.css';
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -13,50 +12,6 @@ const signed = (v: number, d = 1) => `${v > 0 ? '+' : ''}${v.toFixed(d)}`;
 /** Each return keeps one colour, on its send knobs and its strip. */
 const HUES = [3, 4, 5, 1, 2] as const;
 const hueOf = (r: number) => HUES[r % HUES.length];
-
-/** Transport: play, where we are, a scrub bar with the session's markers. */
-export function Transport({ engine, markers, duration }: { engine: MixEngine | null; markers: { seconds: number }[]; duration: number }) {
-  const [t, setT] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  const [drag, setDrag] = useState<number | null>(null);
-  useEffect(() => {
-    if (!engine) return;
-    let raf = 0;
-    const tick = () => { setT(engine.player.position()); setPlaying(engine.player.isPlaying); raf = requestAnimationFrame(tick); };
-    tick();
-    engine.player.onEnded = () => setPlaying(false);
-    return () => cancelAnimationFrame(raf);
-  }, [engine]);
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (!engine || e.code !== 'Space' || (e.target as HTMLElement)?.closest('input,textarea,[contenteditable]')) return;
-      e.preventDefault();
-      if (engine.player.isPlaying) engine.player.pause(); else void engine.player.play();
-    };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, [engine]);
-  const shown = drag ?? t;
-  return (
-    <div className="xl-transport">
-      <Button label={playing ? 'Pause' : 'Play'} variant="primary" strong disabled={!engine}
-        onPress={() => (engine?.player.isPlaying ? engine.player.pause() : engine?.player.play())} tip="Space" />
-      <Button label="⏮" size="icon" variant="quiet" name="Back to start" disabled={!engine} onPress={() => engine?.player.seek(0)} />
-      <Text role="numeral" tabular className="xl-time">{hms(shown)}</Text>
-      <div className="xl-scrub">
-        <input type="range" min={0} max={duration} step={0.01} value={shown} aria-label="Position" disabled={!engine}
-          onChange={(e) => setDrag(+e.target.value)}
-          onPointerUp={(e) => { engine?.player.seek(+(e.target as HTMLInputElement).value); setDrag(null); }}
-          onKeyUp={(e) => { engine?.player.seek(+(e.target as HTMLInputElement).value); setDrag(null); }} />
-        {markers.map((m, i) => (
-          <button key={i} type="button" className="xl-marker" style={{ left: `${(m.seconds / duration) * 100}%` }}
-            title={`Marker ${i + 1} · ${hms(m.seconds)}`} onClick={() => engine?.player.seek(m.seconds)} />
-        ))}
-      </div>
-      <Text role="caption" tone="muted" tabular>{hms(duration)}</Text>
-    </div>
-  );
-}
 
 interface Meter {
   strips: number[]; returns: number[]; groups: number[]; master: number;
@@ -161,7 +116,7 @@ function GR({ db, label = 'GR' }: { db: number; label?: string }) {
  *  so the EQ and the compressor each switch in and out for an A/B without a row of their own. */
 function SecHead({ name, on, onToggle, tip }: { name: string; on: boolean; onToggle(on: boolean): void; tip: string }) {
   return (
-    <div className="xl-sechead" data-off={!on || undefined}>
+    <div className="xl-sechead" data-part={name.toLowerCase()} data-off={!on || undefined}>
       <span>{name}</span>
       <Key label="IN" on={on} onToggle={onToggle} tip={tip} />
     </div>
@@ -340,24 +295,40 @@ function Inserts({ engine, list, rows, onReturn, hue, onChange }: { engine: MixE
 // ---------------------------------------------------------------- strips
 
 /** A group's bus, shown as a strip of its own: its name and the fold on the scribble strip. */
-interface BusOf { g: GroupState; onName(name: string): void; onFold(): void }
+interface BusOf { g: GroupState; index: number; onName(name: string): void; onFold(): void }
+
+/** How a strip is taken hold of (see ConsoleView): pointer handlers and whether it's being moved. */
+interface StripHand { onHandle(e: React.PointerEvent): void; onBody(e: React.PointerEvent): void; onMenu(e: React.MouseEvent): void; moving: boolean }
+
+/** The console's own handlers that every strip reaches without being handed them. */
+const Layout = createContext<{ widthDown(e: React.PointerEvent): void } | null>(null);
+
+/** The strip's right edge: drag it to make every track wider or narrower, as in Ableton. */
+function WidthGrip() {
+  const l = useContext(Layout);
+  if (!l) return null;
+  return <i className="xl-wgrip" aria-hidden title="Drag to make the tracks wider or narrower (double-click resets)" onPointerDown={l.widthDown} />;
+}
 
 /**
  * One input module after a Neve 88R: two staggered columns of knobs between printed band lines
  * (IN; DYN and EQ, each under a header with its IN key; SEND), then pan; under the split mute and
  * solo, a fader with its meter, and the scribble strip. Pro Tools' insert slots sit on top.
  */
-function Strip({ engine, c, x, rows, returns, level, gr, eq, set, bus, selected, onSelect, pair }: {
+function Strip({ engine, c, x, rows, returns, level, gr, eq, set, bus, selected, onSelect, pair, hand }: {
   engine: MixEngine; c: number; x: StripState; rows: number; returns: ReturnState[]; level: number; gr: number; set(p: Partial<StripState>): void;
   /** How hard each EQ band is working (LF, MF, HF), from the engine; absent, it's judged from the gain and the level. */
   eq?: [number, number, number];
   bus?: BusOf; selected?: boolean; onSelect?(e: React.MouseEvent): void;
   /** A linked stereo pair: its R channel, R's meter, R's name, and how to name both at once. */
   pair?: StereoPair;
+  /** Taking hold of it: the name plate moves it, the strip's body selects (and sweeps). */
+  hand?: StripHand;
 }) {
   const nums = pair ? `${c + 1}${pair.r === c + 1 ? '–' : '+'}${pair.r + 1}` : `${c + 1}`;
   const who = bus ? `${bus.g.name || 'Group'} bus` : `channel ${nums}`;
   const eqOn = x.eqOn ?? true, compOn = x.compOn ?? true;
+  const pressed = useRef(false);
   // The knobs' glow: each band by how far it moves the level, the comp by its gain reduction,
   // the gain and sends by the signal through them.
   const live = level > 0.02 ? 1 : 0;
@@ -365,7 +336,9 @@ function Strip({ engine, c, x, rows, returns, level, gr, eq, set, bus, selected,
   const [gLf, gMf, gHf] = [band(0, x.low), band(1, x.mid), band(2, x.high)];
   return (
     <Surface layer="raised" border className={bus ? 'xl-strip xl-strip-group' : 'xl-strip'} data-muted={x.mute || undefined} data-hue={bus?.g.hue}
-      data-selected={selected || undefined} data-stereo={pair ? true : undefined}>
+      data-selected={selected || undefined} data-stereo={pair ? true : undefined} data-ch={bus ? undefined : c} data-gbus={bus ? bus.index : undefined}
+      data-moving={hand?.moving || undefined} onPointerDown={hand?.onBody} onContextMenu={hand?.onMenu}>
+      <WidthGrip />
       <Inserts engine={engine} list={x.inserts} rows={rows} onReturn={false} hue={2} onChange={(inserts) => set({ inserts })} />
       <div className="xl-knobs">
         <Band name="IN">
@@ -434,8 +407,10 @@ function Strip({ engine, c, x, rows, returns, level, gr, eq, set, bus, selected,
           </Surface>
         ) : (
           <Surface as="label" material="screen" className="xl-scribble" title={pair ? 'Name this stereo pair' : 'Name this track'}>
-            <button type="button" className="xl-chnum" aria-pressed={!!selected} title="Select (⇧ a range, ⌘ more); ⌘G groups the selection"
-              onClick={(e) => { e.preventDefault(); onSelect?.(e); }}>{nums}</button>
+            <button type="button" className="xl-chnum" aria-pressed={!!selected} title="Click to select (⇧ a range, ⌘ more), drag to move; ⌘G groups the selection"
+              onPointerDown={(e) => { pressed.current = true; hand?.onHandle(e); }}
+              // A pointer press selects through `hand`; a click with no press before it is the keyboard's.
+              onClick={(e) => { e.preventDefault(); if (pressed.current) pressed.current = false; else onSelect?.(e); }}>{nums}</button>
             {pair ? (
               <input value={pairName(x.name, pair.name)} placeholder={`St ${nums}`} spellCheck={false} aria-label={`Name for stereo pair ${nums}`}
                 onChange={(e) => pair.rename(e.target.value)} />
@@ -490,6 +465,7 @@ function Return({ engine, r, x, rows, level, count, set, onRemove }: {
   const bal = x.bal ?? 0;
   return (
     <Surface layer="raised" border className="xl-strip xl-strip-return" data-muted={x.mute || undefined} data-hue={hue}>
+      <WidthGrip />
       <Inserts engine={engine} list={x.inserts} rows={rows} onReturn hue={hue} onChange={(inserts) => set({ inserts })} />
       <div className="xl-knobs">
         <Surface material="screen" className="xl-lcd-fx" aria-label={`${name}: ${big}, ${small}`}><b>{big}</b><span>{small}</span></Surface>
@@ -545,9 +521,9 @@ function NeedleVU({ rms, label }: { rms: number; label: string }) {
 }
 
 /** A master section: its printed name, its IN key, its controls. */
-function Section({ name, on, onToggle, children }: { name: string; on: boolean; onToggle(on: boolean): void; children: React.ReactNode }) {
+function Section({ name, on, onToggle, children, part }: { name: string; on: boolean; onToggle(on: boolean): void; children: React.ReactNode; part?: Part }) {
   return (
-    <section className="xl-msec" data-off={!on || undefined} aria-label={name}>
+    <section className="xl-msec" data-part={part} data-off={!on || undefined} aria-label={name}>
       <header><span>{name}</span><Key label="IN" on={on} tip={`${name} in`} onToggle={onToggle} /></header>
       <div className="xl-msec-body">{children}</div>
     </section>
@@ -564,34 +540,41 @@ function Master({ m, rows, meters, set }: { m: MasterState; rows: number; meters
       <div className="xl-sec xl-inserts" aria-hidden>{Array.from({ length: rows }, (_, i) => <span key={i} className="xl-slot xl-slot-blank" />)}</div>
       <div className="xl-knobs">
         <div className="xl-vus"><NeedleVU rms={meters.vu[0]} label="Left VU" /><NeedleVU rms={meters.vu[1]} label="Right VU" /></div>
-        <Section name="Input · Drive" on={m.inOn} onToggle={(on) => set({ inOn: on })}>
-          {gain('trim', 'Trim')}
-          <KF label="HPF" hz={m.hpf} lo={20} hi={300} size="md" onChange={(v) => set({ hpf: v })} />
-          <K label="Drive" value={m.drive} min={0} max={100} step={2} hue={4} size="md" text={`${m.drive}`} onChange={(v) => set({ drive: v })} />
-        </Section>
-        <Section name="Master EQ" on={m.eqOn} onToggle={(on) => set({ eqOn: on })}>
-          <KF label="Hz" hz={m.lowF} lo={30} hi={300} hue={1} onChange={(v) => set({ lowF: v })} />
-          <KF label="kHz" hz={m.midF} lo={300} hi={6000} hue={1} onChange={(v) => set({ midF: v })} />
-          <KF label="kHz" hz={m.airF} lo={6000} hi={20000} hue={1} onChange={(v) => set({ airF: v })} />
-          {gain('low', 'Low', 1)}{gain('mid', 'Mid', 1)}{gain('air', 'Air', 1)}
-        </Section>
-        <Section name="Bus comp" on={m.compOn} onToggle={(on) => set({ compOn: on })}>
-          <K label="Thresh" value={m.thresh} min={-40} max={0} step={0.5} hue={3} size="md" text={`${m.thresh} dB`} onChange={(v) => set({ thresh: v })} />
-          <K label="Ratio" value={m.ratio} min={1} max={10} step={0.5} hue={3} size="md" text={`${m.ratio}:1`} onChange={(v) => set({ ratio: v })} />
-          <K label="Attack" value={m.attack} min={0.5} max={100} step={0.5} hue={3} size="md" text={`${m.attack} ms`} onChange={(v) => set({ attack: v })} />
-          <K label="Release" value={m.release} min={50} max={1200} step={10} hue={3} size="md" text={`${m.release} ms`} onChange={(v) => set({ release: v })} />
-          <K label="Makeup" value={m.makeup} min={0} max={20} step={0.5} hue={3} size="md" text={`+${m.makeup} dB`} onChange={(v) => set({ makeup: v })} />
-          <span className="xl-gr-wide"><GR db={meters.masterGr} label="GR" /></span>
-        </Section>
-        <Section name="Stereo image" on={m.imageOn} onToggle={(on) => set({ imageOn: on })}>
-          <K label="Width" value={m.width - 100} min={-100} max={100} step={5} center hue={2} size="md" text={`${m.width}%`} onChange={(v) => set({ width: v + 100 })} />
-          <Key label="MONO" on={m.mono} onToggle={(on) => set({ mono: on })} tip="Sum the mix to mono" />
-        </Section>
-        <Section name="Limit · Out" on={m.limitOn} onToggle={(on) => set({ limitOn: on })}>
-          <K label="Ceiling" value={m.ceiling} min={-6} max={0} step={0.1} hue={5} size="md" text={`${m.ceiling.toFixed(1)} dBFS`} onChange={(v) => set({ ceiling: +v.toFixed(1) })} />
-          {gain('out', 'Out')}
-          <Surface material="screen" className="xl-lufs" role="meter" aria-label="Momentary loudness"><b>{meters.lufs > -69 ? meters.lufs.toFixed(1) : '—'}</b><span>LUFS-M</span></Surface>
-        </Section>
+        {/* Two columns of sections, so the master is no taller than the strips beside it need. */}
+        <div className="xl-mcols">
+          <div className="xl-mcol">
+            <Section name="Input · Drive" on={m.inOn} onToggle={(on) => set({ inOn: on })}>
+              {gain('trim', 'Trim')}
+              <KF label="HPF" hz={m.hpf} lo={20} hi={300} size="md" onChange={(v) => set({ hpf: v })} />
+              <K label="Drive" value={m.drive} min={0} max={100} step={2} hue={4} size="md" text={`${m.drive}`} onChange={(v) => set({ drive: v })} />
+            </Section>
+            <Section name="Master EQ" part="eq" on={m.eqOn} onToggle={(on) => set({ eqOn: on })}>
+              <KF label="Hz" hz={m.lowF} lo={30} hi={300} hue={1} onChange={(v) => set({ lowF: v })} />
+              <KF label="kHz" hz={m.midF} lo={300} hi={6000} hue={1} onChange={(v) => set({ midF: v })} />
+              <KF label="kHz" hz={m.airF} lo={6000} hi={20000} hue={1} onChange={(v) => set({ airF: v })} />
+              {gain('low', 'Low', 1)}{gain('mid', 'Mid', 1)}{gain('air', 'Air', 1)}
+            </Section>
+            <Section name="Stereo image" on={m.imageOn} onToggle={(on) => set({ imageOn: on })}>
+              <K label="Width" value={m.width - 100} min={-100} max={100} step={5} center hue={2} size="md" text={`${m.width}%`} onChange={(v) => set({ width: v + 100 })} />
+              <Key label="MONO" on={m.mono} onToggle={(on) => set({ mono: on })} tip="Sum the mix to mono" />
+            </Section>
+          </div>
+          <div className="xl-mcol">
+            <Section name="Bus comp" part="dyn" on={m.compOn} onToggle={(on) => set({ compOn: on })}>
+              <K label="Thr" value={m.thresh} min={-40} max={0} step={0.5} hue={3} size="md" text={`${m.thresh} dB`} onChange={(v) => set({ thresh: v })} />
+              <K label="Ratio" value={m.ratio} min={1} max={10} step={0.5} hue={3} size="md" text={`${m.ratio}:1`} onChange={(v) => set({ ratio: v })} />
+              <K label="Atk" value={m.attack} min={0.5} max={100} step={0.5} hue={3} size="md" text={`${m.attack} ms`} onChange={(v) => set({ attack: v })} />
+              <K label="Rel" value={m.release} min={50} max={1200} step={10} hue={3} size="md" text={`${m.release} ms`} onChange={(v) => set({ release: v })} />
+              <K label="Mkup" value={m.makeup} min={0} max={20} step={0.5} hue={3} size="md" text={`+${m.makeup} dB`} onChange={(v) => set({ makeup: v })} />
+              <span className="xl-gr-wide"><GR db={meters.masterGr} label="GR" /></span>
+            </Section>
+            <Section name="Limit · Out" on={m.limitOn} onToggle={(on) => set({ limitOn: on })}>
+              <K label="Ceil" value={m.ceiling} min={-6} max={0} step={0.1} hue={5} size="md" text={`${m.ceiling.toFixed(1)} dBFS`} onChange={(v) => set({ ceiling: +v.toFixed(1) })} />
+              {gain('out', 'Out')}
+              <Surface material="screen" className="xl-lufs" role="meter" aria-label="Momentary loudness"><b>{meters.lufs > -69 ? meters.lufs.toFixed(1) : '—'}</b><span>LUFS-M</span></Surface>
+            </Section>
+          </div>
+        </div>
       </div>
       <div className="xl-lower">
         <div className="xl-strip-keys" />
@@ -606,14 +589,23 @@ function Master({ m, rows, meters, set }: { m: MasterState; rows: number; meters
   );
 }
 
+/** Which parts of the strips show, as in Pro Tools' Mix window view options. */
+type Part = 'inserts' | 'dyn' | 'eq' | 'sends';
+const PARTS: [Part, string][] = [['inserts', 'Inserts'], ['dyn', 'Dynamics'], ['eq', 'EQ'], ['sends', 'Sends']];
+
+/** A strip (or a whole group) on its way somewhere else in the console. */
+interface Move { chans: number[]; group?: number; label: string; x: number; y: number; line: number | null; into?: number; ok: boolean }
+
 /** The console: an input module for every channel with signal, the return tracks, and the master. */
-export function ConsoleView({ engine, live, onChange, onName, onStem, hidden }: {
+export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, order, onOrder }: {
   engine: MixEngine; live: number[]; onChange(): void; onName(c: number, name: string): void;
   /** Channels with signal unchecked in the Channels view, so not shown (a pair as one), to show again. */
   hidden?: number[][];
   /** The channels going out as stems, and how to change that (the Channels view's selection):
    *  the console only uses it to bring hidden channels back; groups mark the rest. */
   stems?: Set<number>; onStem?(channels: number[], on: boolean): void;
+  /** The strips' order, as channel numbers (a pair by its L), set by dragging; channels not in it follow in channel order. */
+  order?: number[]; onOrder?(order: number[]): void;
 }) {
   const [, bump] = useState(0);
   useEffect(() => { engine.onUpdate = () => bump((n) => n + 1); return () => { engine.onUpdate = undefined; }; }, [engine]);
@@ -624,34 +616,189 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden }: 
   const setM = (p: Partial<MasterState>) => { engine.setMaster(p); changed(); };
   const setG = (g: number) => (p: Parameters<MixEngine['setGroup']>[1]) => { engine.setGroup(g, p); changed(); };
 
-  // Selecting channels to group them: click a channel number, ⇧ for a range, ⌘ to add one.
+  // One more slot than the fullest strip has, so there's always somewhere to add one.
+  const used = Math.max(0, ...live.map((c) => engine.strips[c].inserts.length), ...engine.returns.map((r) => r.inserts.length), ...engine.groups.map((g) => g.bus.inserts.length));
+  // A linked pair is one strip at its L channel's place; its R has none (see consoleStrips). The
+  // strips stand in the order they were dragged into, the rest after them in channel order.
+  const rankOf = useMemo(() => new Map((order ?? []).map((c, i) => [c, i])), [order]);
+  const rank = (c: number) => rankOf.get(c) ?? 100000 + c;
+  const units = consoleStrips(live, engine.links).sort((a, b) => rank(a.c) - rank(b.c));
+  const rightOf = new Map(units.filter((u) => u.r !== undefined).map((u) => [u.c, u.r!]));
+  const hiddenR = new Set(engine.links.map(([, b]) => b));
+  const shownSet = new Set(units.map((u) => u.c));
+  const groupOf = new Map<number, number>();
+  engine.groups.forEach((g, i) => g.members.forEach((c) => { if (!groupOf.has(c)) groupOf.set(c, i); }));
+  const membersOf = (gi: number) => engine.groups[gi].members.filter((m) => shownSet.has(m) && !hiddenR.has(m)).sort((a, b) => rank(a) - rank(b));
+  // Every strip in the order it stands, a group's members together where its first one would be
+  // (folded members included, though only their bus shows).
+  const flat: number[] = [];
+  { const done = new Set<number>();
+    for (const { c } of units) {
+      const gi = groupOf.get(c);
+      if (gi === undefined) flat.push(c);
+      else if (!done.has(gi)) { done.add(gi); flat.push(...membersOf(gi)); }
+    } }
+  const visible = flat.filter((c) => { const gi = groupOf.get(c); return gi === undefined || !engine.groups[gi].folded; });
+
+  // Selecting, as in a DAW's mixer: click a strip (its number, or anywhere that isn't a control),
+  // ⇧-click for a range, ⌘-click to add or take away, drag across strips to sweep a range; ⌘A all.
   const [sel, setSel] = useState<number[]>([]);
   const anchor = useRef<number | null>(null);
-  const select = (c: number, e: React.MouseEvent) => {
-    if (e.shiftKey && anchor.current !== null) {
-      const [a, b] = [live.indexOf(anchor.current), live.indexOf(c)].sort((x, y) => x - y);
-      setSel(live.slice(a, b + 1));
-    } else if (e.metaKey || e.ctrlKey) setSel((s) => (s.includes(c) ? s.filter((x) => x !== c) : [...s, c]));
+  const range = (a: number, b: number) => { const [i, j] = [visible.indexOf(a), visible.indexOf(b)].sort((x, y) => x - y); return i < 0 ? [b] : visible.slice(i, j + 1); };
+  const select = (c: number, e: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
+    if (e.shiftKey && anchor.current !== null) setSel(range(anchor.current, c));
+    else if (e.metaKey || e.ctrlKey) setSel((s) => (s.includes(c) ? s.filter((x) => x !== c) : [...s, c]));
     else setSel((s) => (s.length === 1 && s[0] === c ? [] : [c]));
-    anchor.current = c;
+    if (!e.shiftKey) anchor.current = c;
   };
-  const groupSel = () => { if (!sel.length) return; engine.group(sel); setSel([]); changed(); };
+  const selShown = sel.filter((c) => shownSet.has(c));
+  const groupSel = () => { if (!selShown.length) return; engine.group(flat.filter((c) => selShown.includes(c))); setSel([]); changed(); };
+  /** Take channels out of whatever groups they're in, dropping any group left empty. */
+  const leaveGroups = (chans: number[], except?: number) => {
+    for (let gi = engine.groups.length - 1; gi >= 0; gi--) {
+      if (gi === except) continue;
+      const g = engine.groups[gi], left = g.members.filter((m) => !chans.includes(m));
+      if (left.length === g.members.length) continue;
+      if (left.length) engine.setGroup(gi, { members: left }); else engine.ungroup(gi);
+    }
+  };
+  const ungroupSel = () => {
+    const gs = [...new Set(selShown.map((c) => groupOf.get(c)).filter((g): g is number => g !== undefined))].sort((a, b) => b - a);
+    for (const gi of gs) engine.ungroup(gi);
+    if (gs.length) changed();
+  };
+  const inGroup = selShown.some((c) => groupOf.has(c));
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.closest('input,textarea,[contenteditable]')) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'g' && sel.length) { e.preventDefault(); groupSel(); }
-      if (e.key === 'Escape') setSel([]);
+      const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
+      if (mod && k === 'g' && e.shiftKey) { e.preventDefault(); ungroupSel(); }
+      else if (mod && k === 'g' && selShown.length) { e.preventDefault(); groupSel(); }
+      else if (mod && k === 'a') { e.preventDefault(); setSel(visible); }
+      else if (e.key === 'Escape') setSel([]);
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   });
 
-  // One more slot than the fullest strip has, so there's always somewhere to add one.
-  const used = Math.max(0, ...live.map((c) => engine.strips[c].inserts.length), ...engine.returns.map((r) => r.inserts.length), ...engine.groups.map((g) => g.bus.inserts.length));
-  // A linked pair is one strip at its L channel's place; its R has none (see consoleStrips).
-  const order = consoleStrips(live, engine.links);
-  const rightOf = new Map(order.filter((u) => u.r !== undefined).map((u) => [u.c, u.r!]));
-  const hiddenR = new Set(engine.links.map(([, b]) => b));
+  // The right-click menu: what can be done with the selection.
+  const [menu, setMenu] = useState<{ x: number; y: number; group?: number } | null>(null);
+  const openMenu = (c: number | null, e: React.MouseEvent, group?: number) => {
+    const t = e.target as HTMLInputElement;
+    if (t.tagName === 'INPUT' && t.selectionStart !== t.selectionEnd) return; // keeps copy and paste
+    e.preventDefault();
+    if (c !== null && !sel.includes(c)) { setSel([c]); anchor.current = c; }
+    if (group !== undefined) setSel(membersOf(group));
+    setMenu({ x: e.clientX, y: e.clientY, group });
+  };
+
+  // Moving strips: drag a name plate (or a group's bar) sideways; a line shows where it lands.
+  // Dropped on a group's coloured area it joins that group; dropped outside one it leaves it.
+  const bodyRef = useRef<HTMLDivElement>(null), rackRef = useRef<HTMLDivElement>(null);
+  const [move, setMove] = useState<Move | null>(null);
+  const moveRef = useRef<Move | null>(null);
+  moveRef.current = move;
+  /** Where a drop at clientX lands: the strip it goes before (or the end), the group it goes into. */
+  const landing = (clientX: number, clientY: number, m: Move) => {
+    const rack = rackRef.current!, rr = rack.getBoundingClientRect();
+    const els = [...rack.querySelectorAll<HTMLElement>('.xl-strips [data-ch], .xl-strips [data-gbus]')];
+    let before: HTMLElement | null = null;
+    for (const el of els) { const r = el.getBoundingClientRect(); if (clientX < r.left + r.width / 2) { before = el; break; } }
+    // The group under the pointer, unless this is a whole group moving.
+    let into: number | undefined;
+    if (m.group === undefined) for (const g of rack.querySelectorAll<HTMLElement>('.xl-strips [data-group]')) {
+      const r = g.getBoundingClientRect();
+      if (clientX >= r.left && clientX <= r.right && clientY >= rr.top) { into = +g.dataset.group!; break; }
+    }
+    // Before a group's bus means before the group, not in it.
+    if (into !== undefined && before?.dataset.gbus === String(into)) into = undefined;
+    // In flat: the index the moving strips go in at, once they're taken out.
+    const rest = flat.filter((c) => !m.chans.includes(c));
+    let at: number;
+    if (into !== undefined) {
+      const ms = membersOf(into).filter((c) => !m.chans.includes(c));
+      const b = before?.dataset.ch !== undefined ? +before.dataset.ch : null;
+      at = b !== null && ms.includes(b) ? rest.indexOf(b) : ms.length ? rest.indexOf(ms[ms.length - 1]) + 1 : rest.length;
+      if (!ms.length) { const gm = membersOf(into); at = rest.findIndex((c) => rank(c) > rank(gm[0])); if (at < 0) at = rest.length; }
+    } else if (!before) at = rest.length;
+    else if (before.dataset.gbus !== undefined) { const ms = membersOf(+before.dataset.gbus).filter((c) => !m.chans.includes(c)); at = ms.length ? rest.indexOf(ms[0]) : rest.length; }
+    else {
+      const b = +before.dataset.ch!;
+      at = rest.indexOf(b);
+      // Before a group's member, from outside it (moving a whole group): before the whole group.
+      const gb = groupOf.get(b);
+      if (gb !== undefined && at >= 0) { const ms = membersOf(gb).filter((c) => !m.chans.includes(c)); if (ms.length) at = Math.min(at, rest.indexOf(ms[0])); }
+      if (at < 0) at = rest.length;
+    }
+    // Where the line goes, in the rack's own coordinates.
+    const lineEl = before ?? els[els.length - 1];
+    const lr = lineEl?.getBoundingClientRect();
+    const line = lr ? (before ? lr.left - 2 : lr.right + 1) - rr.left : null;
+    return { at, into, line };
+  };
+  const startMove = (e: React.PointerEvent, chans: number[], label: string, group: number | undefined, click: () => void) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const x0 = e.clientX, y0 = e.clientY;
+    let started = false, raf = 0;
+    const tick = () => {
+      // Near the console's edges, scroll it along.
+      const m = moveRef.current, body = bodyRef.current;
+      if (m && body) { const r = body.getBoundingClientRect(); const d = m.x < r.left + 40 ? -12 : m.x > r.right - 40 ? 12 : 0; if (d) body.scrollLeft += d; }
+      raf = requestAnimationFrame(tick);
+    };
+    const mv = (ev: PointerEvent) => {
+      if (!started && Math.abs(ev.clientX - x0) + Math.abs(ev.clientY - y0) < 5) return;
+      if (!started) { started = true; raf = requestAnimationFrame(tick); }
+      const m: Move = { chans, group, label, x: ev.clientX, y: ev.clientY, line: null, ok: true };
+      const l = landing(ev.clientX, ev.clientY, m);
+      setMove({ ...m, line: l.line, into: l.into });
+    };
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); window.removeEventListener('keydown', esc);
+      cancelAnimationFrame(raf);
+      const m = moveRef.current;
+      setMove(null);
+      if (!started) return click();
+      if (!m) return;
+      const { at, into } = landing(ev.clientX, ev.clientY, m);
+      const rest = flat.filter((c) => !chans.includes(c));
+      const moved = flat.filter((c) => chans.includes(c));
+      const next = [...rest.slice(0, at), ...moved, ...rest.slice(at)];
+      if (group === undefined) {
+        if (into !== undefined) {
+          const g = engine.groups[into];
+          const add = moved.filter((c) => !g.members.includes(c));
+          if (add.length) engine.setGroup(into, { members: [...g.members, ...add] });
+          leaveGroups(moved, into);
+        } else leaveGroups(moved);
+      }
+      onOrder?.([...next, ...(order ?? []).filter((c) => !next.includes(c))]);
+      changed();
+    };
+    const esc = (ev: KeyboardEvent) => { if (ev.key === 'Escape') { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); window.removeEventListener('keydown', esc); cancelAnimationFrame(raf); setMove(null); } };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up); window.addEventListener('keydown', esc);
+  };
+  const nameOf = (c: number) => { const r = rightOf.get(c); return (r !== undefined ? pairName(engine.strips[c].name, engine.strips[r].name) : engine.strips[c].name)?.trim() || `Ch ${c + 1}${r !== undefined ? `–${r + 1}` : ''}`; };
+  /** Sweep-select: from a strip's body across others. A press that doesn't move is a click. */
+  const sweep = (c: number, e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button,input,select,textarea,a,[role="slider"],[role="button"],.yh-knob,.yh-fader,.lib-fader,.xl-k,.xl-slot-wrap,.xl-wgrip,.xl-vu')) return;
+    e.preventDefault();
+    const x0 = e.clientX, start = sel, mods = { shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey };
+    let moved = false;
+    const mv = (ev: PointerEvent) => {
+      if (!moved && Math.abs(ev.clientX - x0) < 5) return;
+      moved = true;
+      const el = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null)?.closest<HTMLElement>('[data-ch]');
+      if (!el) return;
+      const r = range(c, +el.dataset.ch!);
+      setSel(mods.metaKey || mods.ctrlKey ? [...new Set([...start, ...r])] : r);
+    };
+    const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); if (!moved) select(c, mods); else anchor.current = c; };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+  };
+
   // A pair's name is its two channels' names: "Keys" names them "Keys L" and "Keys R".
   const renamePair = (a: number, b: number) => (v: string) => {
     const t = v.trim(), l = t ? `${t} L` : '', r = t ? `${t} R` : '';
@@ -660,28 +807,46 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden }: 
   const rows = clamp(used + 1, 1, SLOTS);
   const strip = (c: number) => {
     const r = rightOf.get(c);
+    const moving = !!move?.chans.includes(c);
     return (
       <Strip key={c} engine={engine} c={c} x={engine.strips[c]} rows={rows} returns={engine.returns} level={meters.strips[c] ?? 0} gr={meters.gr[c] ?? 0} eq={meters.eq[c]} set={set(c)}
         selected={sel.includes(c)} onSelect={(e) => select(c, e)}
+        hand={{
+          moving,
+          onBody: (e) => sweep(c, e),
+          onMenu: (e) => openMenu(c, e),
+          onHandle: (e) => {
+            // Dragging a selected strip takes the whole selection along.
+            const chans = sel.includes(c) && sel.length > 1 ? flat.filter((x) => sel.includes(x)) : [c];
+            const mods = { shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey };
+            startMove(e, chans, chans.length > 1 ? `${chans.length} channels` : nameOf(c), undefined, () => select(c, mods));
+          },
+        }}
         pair={r === undefined ? undefined : { r, level: meters.strips[r] ?? 0, name: engine.strips[r].name, rename: renamePair(c, r) }} />
     );
   };
 
-  // Strips in channel order; a group stands where its first member would, its bus first, then its
-  // members under one coloured bar (or the bus alone when folded), as in Ableton.
-  const groupOf = new Map<number, number>();
-  engine.groups.forEach((g, i) => g.members.forEach((c) => { if (!groupOf.has(c)) groupOf.set(c, i); }));
-  const shown = new Set<number>();
+  // Strips in order; a group stands where its first member would, its bus first, then its members
+  // under one coloured bar (or the bus alone when folded), as in Ableton.
+  const shownG = new Set<number>();
   const blocks: React.ReactNode[] = [];
-  for (const { c } of order) {
+  for (const c of flat) {
     const gi = groupOf.get(c);
     if (gi === undefined) { blocks.push(strip(c)); continue; }
-    if (shown.has(gi)) continue;
-    shown.add(gi);
-    const g = engine.groups[gi], members = g.members.filter((m) => order.some((u) => u.c === m) && !hiddenR.has(m));
+    if (shownG.has(gi)) continue;
+    shownG.add(gi);
+    const g = engine.groups[gi], members = membersOf(gi);
     blocks.push(
-      <div key={g.id} className="xl-group" data-hue={g.hue} data-folded={g.folded || undefined} role="group" aria-label={`${g.name || 'Group'}, ${members.length} channels`}>
-        <div className="xl-group-bar">
+      <div key={g.id} className="xl-group" data-group={gi} data-hue={g.hue} data-folded={g.folded || undefined} data-drop={move?.into === gi || undefined}
+        data-moving={move?.group === gi || undefined} role="group" aria-label={`${g.name || 'Group'}, ${members.length} channels`}>
+        <div className="xl-group-bar" onContextMenu={(e) => openMenu(null, e, gi)}
+          onPointerDown={(e) => {
+            if ((e.target as HTMLElement).closest('.xl-group-x')) return;
+            // A press on the name folds the group (its own click); anywhere else on the bar selects its channels.
+            const onName = !!(e.target as HTMLElement).closest('.xl-group-name');
+            startMove(e, members, g.name || 'Group', gi, () => { if (!onName) setSel(members); });
+          }}
+          title="Drag to move the group; click to select its channels">
           <button type="button" className="xl-group-name" aria-expanded={!g.folded} onClick={() => setG(gi)({ folded: !g.folded })}
             title={g.folded ? 'Show its channels' : 'Fold to the bus'}>{g.folded ? '▸' : '▾'} {g.name || 'Group'}</button>
           {!g.folded && <span className="xl-group-count">{members.length} ch</span>}
@@ -691,54 +856,120 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden }: 
         <div className="xl-group-strips">
           <Strip engine={engine} c={-1} x={g.bus} rows={rows} returns={engine.returns} level={meters.groups[gi] ?? 0} gr={meters.groupGr[gi] ?? 0} eq={meters.groupEq[gi]}
             set={(p) => setG(gi)({ bus: p })}
-            bus={{ g, onName: (name) => setG(gi)({ name }), onFold: () => setG(gi)({ folded: !g.folded }) }} />
+            bus={{ g, index: gi, onName: (name) => setG(gi)({ name }), onFold: () => setG(gi)({ folded: !g.folded }) }} />
           {!g.folded && members.map(strip)}
         </div>
       </div>,
     );
   }
 
-  // Layout: the split between knobs and faders (drag the line), and how wide a track is.
-  const lower = useStored('xlive.console.lower', 190);
-  const track = useStored('xlive.console.track', 80);
-  const bodyRef = useRef<HTMLDivElement>(null), rackRef = useRef<HTMLDivElement>(null);
-  const [dragging, setDragging] = useState(false);
+  // Layout. The faders fill the height the knobs leave, until the line between them is dragged;
+  // double-click it to go back to filling. Tracks are as wide as the slider or a dragged strip edge says.
+  const DEF_TRACK = 80;
+  const lowerSet = useStored('xlive.console.faders', 0);
+  const track = useStored('xlive.console.track', DEF_TRACK);
+  const [hide, setHide] = useState<Part[]>(() => { try { const v = JSON.parse(localStorage.getItem('xlive.console.hide') ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; } });
+  const toggle = (p: Part, on: boolean) => setHide((h) => { const n = on ? h.filter((x) => x !== p) : [...h, p]; try { localStorage.setItem('xlive.console.hide', JSON.stringify(n)); } catch { /* not kept */ } return n; });
+  const [fill, setFill] = useState(190);
+  const lower = lowerSet.value > 0 ? lowerSet.value : fill;
+  const [dragging, setDragging] = useState<'split' | 'width' | null>(null);
+  // How tall the faders are when they fill: the view's height less the knobs' own (measured with
+  // nothing stretched), never under 150 px; past that the console scrolls.
+  const consoleRef = useRef<HTMLDivElement>(null);
+  const measure = () => {
+    const el = consoleRef.current, body = bodyRef.current, rack = rackRef.current;
+    if (!el || !body || !rack) return;
+    el.classList.add('xl-measure');
+    const knobs = rack.offsetHeight - lower;
+    el.classList.remove('xl-measure');
+    const f = Math.max(150, Math.floor(body.clientHeight - knobs));
+    setFill((v) => (Math.abs(v - f) > 1 ? f : v));
+  };
+  useLayoutEffect(measure);
+  useEffect(() => {
+    const body = bodyRef.current; if (!body) return;
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(body);
+    return () => ro.disconnect();
+  });
   const dragSplit = (e: React.PointerEvent) => {
-    const body = bodyRef.current, rack = rackRef.current; if (!body || !rack) return;
+    const body = bodyRef.current; if (!body || e.button !== 0) return;
     e.preventDefault();
-    setDragging(true);
-    // Measured from the rack's foot, where every fader section ends; the knobs keep at least 120 px
-    // of the visible height, and past that the whole console scrolls.
-    const bottom = rack.getBoundingClientRect().bottom;
-    const move = (ev: PointerEvent) => lower.set(clamp(Math.round(bottom - ev.clientY), 150, Math.max(160, body.clientHeight - 120)));
-    const up = () => { setDragging(false); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    setDragging('split');
+    // Measured up from the view's foot, which stays in view: giving the faders more room than
+    // there is slides the knobs up under the top edge (the console scrolls), never the names off the bottom.
+    const pad = 4;
+    const move = (ev: PointerEvent) => {
+      const r = body.getBoundingClientRect(), bottom = r.top + body.clientHeight - pad;
+      lowerSet.set(clamp(Math.round(bottom - ev.clientY), 150, Math.max(160, body.clientHeight - 48)));
+    };
+    const up = () => { setDragging(null); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
   };
+  // The view's foot stays put: while the line is dragged, and when the strips change size with the
+  // console scrolled to its bottom, it stays there, so the faders and names never slide out of view.
+  const atBottom = useRef(true);
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (body && (dragging === 'split' || atBottom.current)) body.scrollTop = body.scrollHeight;
+  }, [dragging, lower, track.value, hide.join()]); // eslint-disable-line react-hooks/exhaustive-deps
+  const widthDown = (e: React.PointerEvent) => {
+    const rack = rackRef.current; if (!rack || e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    const el = (e.currentTarget as HTMLElement).closest('.xl-strip') as HTMLElement;
+    // Every track before this one (and this one) grows by the same amount, so this edge follows the pointer.
+    const all = [...rack.querySelectorAll<HTMLElement>('.xl-strip')];
+    const n = Math.max(1, all.indexOf(el) + 1 - (el.classList.contains('xl-strip-master') ? 0 : 0));
+    const x0 = e.clientX, w0 = track.value;
+    setDragging('width');
+    const move = (ev: PointerEvent) => track.set(clamp(Math.round(w0 + (ev.clientX - x0) / n), 56, 160));
+    const up = () => { setDragging(null); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+  };
+  const layout = useMemo(() => ({ widthDown }), [track.value]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const [viewOpen, setViewOpen] = useState(false);
+  const viewAnchor = useRef<HTMLSpanElement>(null);
 
   return (
-    <div className="xl-console" data-grouped={engine.groups.length ? true : undefined} data-dragging={dragging || undefined}
-      style={{ '--xl-lower': `${lower.value}px`, '--xl-track': `${track.value}px` } as React.CSSProperties}>
-      {/* The console's own bar, above the strips so it never covers them: grouping, returns, track width. */}
+    <Layout.Provider value={layout}>
+    <div ref={consoleRef} className="xl-console" data-grouped={engine.groups.length ? true : undefined} data-dragging={dragging || undefined} data-moving={move ? true : undefined}
+      data-hide={hide.join(' ') || undefined}
+      style={{ '--xl-lower': `${lower}px`, '--xl-track': `${track.value}px` } as React.CSSProperties}>
+      {/* The console's own bar, above the strips so it never covers them: grouping, returns, view, track width. */}
       <div className="xl-ctools" role="toolbar" aria-label="Console">
-        <Text role="caption" tone={sel.length ? 'secondary' : 'muted'} className="xl-ctools-hint">
-          {sel.length ? `${sel.length} channel${sel.length === 1 ? '' : 's'} selected` : 'Click channel numbers to select; ⇧ a range, ⌘ more'}
+        <Text role="caption" tone={selShown.length ? 'secondary' : 'muted'} className="xl-ctools-hint">
+          {selShown.length ? `${selShown.length} selected` : 'Click strips to select, ⇧ a range, ⌘ more; drag a name to move it'}
         </Text>
-        <Button label={sel.length ? `Group ${sel.length}` : 'Group'} variant={sel.length ? 'primary' : 'quiet'} disabled={!sel.length} onPress={groupSel} tip="⌘G" />
-        {sel.length > 0 && <Button label="Clear" variant="quiet" onPress={() => setSel([])} tip="Esc" />}
+        <Button label={selShown.length ? `Group ${selShown.length}` : 'Group'} variant={selShown.length ? 'primary' : 'quiet'} disabled={!selShown.length} onPress={groupSel} tip="⌘G" />
+        {inGroup && <Button label="Ungroup" variant="quiet" onPress={ungroupSel} tip="⇧⌘G" />}
+        {selShown.length > 0 && <Button label="Clear" variant="quiet" onPress={() => setSel([])} tip="Esc" />}
         {hidden && hidden.length > 0 && onStem && <HiddenChip engine={engine} hidden={hidden} onShow={(cs) => onStem(cs, true)} />}
         <span className="xl-ctools-fill" />
         {engine.returns.length < MAX_RETURNS && (
           <Button label="+ Return" variant="quiet" onPress={() => { engine.addReturn(); changed(); }} tip="Add a return track" />
         )}
-        <label className="xl-ctools-width" title="Track width">
+        <span ref={viewAnchor} className="xl-view-chip">
+          <Button label={hide.length ? `View · ${PARTS.length - hide.length}/${PARTS.length}` : 'View'} symbol="caret" variant="quiet" popup="menu" expanded={viewOpen}
+            onPress={() => setViewOpen((o) => !o)} tip="Which parts of the strips show" />
+          {viewOpen && (
+            <Popover anchor={viewAnchor} label="Show on the strips" role="dialog" className="xl-panel xl-view-panel" onDismiss={() => setViewOpen(false)}>
+              <Text role="caption" tone="muted">Show on the strips</Text>
+              {PARTS.map(([p, label]) => <Checkbox key={p} checked={!hide.includes(p)} onChange={(on) => toggle(p, on)}>{label}</Checkbox>)}
+              <Button label="Faders fill the height" variant="quiet" disabled={lowerSet.value <= 0} onPress={() => lowerSet.set(0)} tip="Or double-click the line above the faders" />
+            </Popover>
+          )}
+        </span>
+        <label className="xl-ctools-width" title="Track width (or drag any strip's right edge)">
           <span aria-hidden>|↔|</span>
-          <input type="range" min={64} max={120} step={2} value={track.value} aria-label="Track width" onChange={(e) => track.set(+e.target.value)} />
+          <input type="range" min={56} max={160} step={2} value={track.value} aria-label="Track width" onChange={(e) => track.set(+e.target.value)} />
           <Text role="caption" tone="muted" tabular>{track.value} px</Text>
         </label>
       </div>
       {/* One scroller for the whole console, both ways; the strips never scroll on their own. */}
-      <div className="xl-console-body" ref={bodyRef}>
-        <div className="xl-rack" ref={rackRef}>
+      <div className="xl-console-body" ref={bodyRef}
+        onScroll={(e) => { const b = e.currentTarget; atBottom.current = b.scrollTop + b.clientHeight >= b.scrollHeight - 2; }}>
+        <div className="xl-rack" ref={rackRef} onPointerDown={(e) => { if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('xl-strips')) setSel([]); }}>
           <div className="xl-strips">{blocks}</div>
           <div className="xl-bus">
             {engine.returns.map((x, r) => (
@@ -748,12 +979,42 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden }: 
             <Master m={engine.masterState} rows={rows} meters={meters} set={setM} />
           </div>
           <div className="xl-split" role="separator" aria-orientation="horizontal" aria-label="Knobs and faders: drag to resize" tabIndex={0}
-            aria-valuenow={lower.value} aria-valuemin={150} onPointerDown={dragSplit}
-            onKeyDown={(e) => { if (e.key === 'ArrowUp') lower.set(lower.value + 10); if (e.key === 'ArrowDown') lower.set(Math.max(150, lower.value - 10)); }}
-            onDoubleClick={() => lower.set(190)} title="Drag to give the faders or the knobs more room (double-click resets)" />
+            aria-valuenow={lower} aria-valuemin={150} onPointerDown={dragSplit}
+            onKeyDown={(e) => { if (e.key === 'ArrowUp') lowerSet.set(lower + 10); if (e.key === 'ArrowDown') lowerSet.set(Math.max(150, lower - 10)); }}
+            onDoubleClick={() => lowerSet.set(0)} title="Drag to give the faders or the knobs more room (double-click: faders fill the height)" />
+          {move && move.line !== null && <i className="xl-drop-line" style={{ left: move.line }} />}
         </div>
       </div>
+      {move && <span className="xl-drag-ghost" style={{ left: move.x, top: move.y }}>{move.label}{move.into !== undefined ? ` → ${engine.groups[move.into]?.name || 'Group'}` : ''}</span>}
+      {menu && (
+        <Popover anchor={{ left: menu.x, top: menu.y, bottom: menu.y }} label="Strip" role="menu" className="xl-panel xl-menu" onDismiss={() => setMenu(null)}>
+          <div className="xl-menu-list">
+            <button type="button" role="menuitem" className="xl-menu-row" autoFocus disabled={!selShown.length} onClick={() => { setMenu(null); groupSel(); }}>
+              <span>{menu.group !== undefined ? 'Regroup' : `Group ${selShown.length > 1 ? `${selShown.length} channels` : nameOf(selShown[0] ?? 0)}`}</span><span className="xl-menu-note">⌘G</span>
+            </button>
+            {inGroup && (
+              <button type="button" role="menuitem" className="xl-menu-row" onClick={() => { setMenu(null); leaveGroups(selShown); setSel([]); changed(); }}>
+                <span>Take out of group</span>
+              </button>
+            )}
+            {(inGroup || menu.group !== undefined) && (
+              <button type="button" role="menuitem" className="xl-menu-row" onClick={() => { setMenu(null); ungroupSel(); }}>
+                <span>Ungroup</span><span className="xl-menu-note">⇧⌘G</span>
+              </button>
+            )}
+            <button type="button" role="menuitem" className="xl-menu-row" onClick={() => { setMenu(null); setSel(visible); }}>
+              <span>Select all</span><span className="xl-menu-note">⌘A</span>
+            </button>
+            {onOrder && order && order.length > 0 && (
+              <button type="button" role="menuitem" className="xl-menu-row" onClick={() => { setMenu(null); onOrder([]); }}>
+                <span>Back to channel order</span>
+              </button>
+            )}
+          </div>
+        </Popover>
+      )}
     </div>
+    </Layout.Provider>
   );
 }
 
