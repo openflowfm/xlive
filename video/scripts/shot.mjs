@@ -12,6 +12,6 @@ try {
   await sleep(+after * 1000);
   const { data } = await b.send('Page.captureScreenshot', { format: 'png' });
   writeFileSync(out, Buffer.from(data, 'base64'));
-  console.log(out, JSON.stringify(await b.evaluate('window.__xliveTour ?? null')));
+  console.log(out, JSON.stringify(await b.evaluate('window.__xliveTour?.marks ?? null')));
   if (b.errors.length) console.log('page errors:\n' + b.errors.join('\n'));
 } finally { b.close(); }

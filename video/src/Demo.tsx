@@ -1,10 +1,10 @@
 import { loadFont } from '@remotion/google-fonts/InterTight';
-import { useMemo } from 'react';
+import { createContext, useContext, useMemo } from 'react';
 import { AbsoluteFill, Audio, Easing, Img, interpolate, Sequence, staticFile, useCurrentFrame } from 'remotion';
-import {
-  CAMERA, FOOTAGE_END, FOOTAGE_START, FPS, LENGTH, MARKS, OUTRO_START, PAGE, PATH,
-  footageAt, frameOf, mark, pictureAt, spedUp,
-} from './edit';
+import { CUTS, FPS, H, W, type Cut, type CutName } from './edit';
+
+const CutContext = createContext<Cut>(CUTS.app);
+const useCut = () => useContext(CutContext);
 
 // The openflow.fm look, as the visual[flow] teaser wears it: Inter Tight only, white, with
 // [flow] lighter and grey; the only colour the violet-to-magenta stage light; the address in
@@ -13,10 +13,10 @@ const { fontFamily: sans } = loadFont('normal', { weights: ['400', '500', '600']
 const MUTED = '#acafb9';
 const SHADOW = '0 2px 24px rgba(0,0,0,0.55)';
 const clamp = { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' } as const;
-const W = 1920, H = 1080;
 
 /** The camera at each video frame: zoom and the point it looks at, eased between the keys, following the cursor. */
 function useCamera() {
+  const { CAMERA, LENGTH, PATH, footageAt, toStage } = useCut();
   return useMemo(() => {
     const out: { z: number; x: number; y: number }[] = [];
     let x = W / 2, y = H / 2, z = CAMERA[0].zoom, pi = 0;
@@ -25,7 +25,7 @@ function useCamera() {
       const key = [...CAMERA].reverse().find((k) => k.at <= t) ?? CAMERA[0];
       // The cursor's place by now, in video px.
       while (pi + 1 < PATH.length && PATH[pi + 1].at <= t) pi++;
-      const cur = PATH.length ? [PATH[pi].x * PAGE, PATH[pi].y * PAGE] : [W / 2, H / 2];
+      const cur = PATH.length ? toStage(PATH[pi].x, PATH[pi].y) : [W / 2, H / 2];
       const [tx, ty] = key.look ?? cur;
       // Follow gently: the cursor leads, the camera eases after it.
       const k = f === 0 ? 1 : 0.07, kz = f === 0 ? 1 : 0.06;
@@ -33,17 +33,25 @@ function useCamera() {
       out.push({ z, x, y });
     }
     return out;
-  }, []);
+  }, [CAMERA, LENGTH, PATH, footageAt, toStage]);
 }
 
 const Footage = () => {
+  const { LENGTH, FOOTAGE_END, FOOTAGE_START, OUTRO_START, footageAt, pictureAt, dir, win } = useCut();
   const frame = useCurrentFrame();
   const cam = useCamera()[Math.min(frame, LENGTH - 1)];
   const pic = pictureAt(footageAt(Math.min(frame, FOOTAGE_END)));
   // Keep the picture filling the frame: the point looked at can't pull an edge in.
+  // Close up on the app, it stays inside its window: the desk only shows when the camera is back.
   const half = [W / 2 / cam.z, H / 2 / cam.z];
-  const cx = Math.min(W - half[0], Math.max(half[0], cam.x)), cy = Math.min(H - half[1], Math.max(half[1], cam.y));
+  const inside = win ? Math.min(1, Math.max(0, (cam.z - 1) / 0.3)) : 0;
+  const box = win ? [win.x * inside, win.y * inside, W + (win.x + win.w - W) * inside, H + (win.y + win.h - H) * inside] : [0, 0, W, H];
+  const fit = (lo: number, hi: number, h: number, v: number) => (hi - lo < 2 * h ? (lo + hi) / 2 : Math.min(hi - h, Math.max(lo + h, v)));
+  const cx = fit(box[0], box[2], half[0], cam.x), cy = fit(box[1], box[3], half[1], cam.y);
   const fadeIn = interpolate(frame, [0, FOOTAGE_START * 0.8], [0, 1], clamp);
+  // The app's window opens over the desk as the video starts.
+  const open = interpolate(frame, [0, FOOTAGE_START], [0, 1], { ...clamp, easing: Easing.out(Easing.cubic) });
+  const img = <Img src={staticFile(`${dir}/${pic.name}`)} style={{ width: win ? win.w : W, height: win ? win.h : H, display: 'block' }} />;
   const toOutro = interpolate(frame, [OUTRO_START - 12, OUTRO_START + 18], [0, 1], clamp);
   return (
     <AbsoluteFill style={{ opacity: fadeIn }}>
@@ -51,14 +59,44 @@ const Footage = () => {
         transform: `scale(${cam.z * (1 + toOutro * 0.06)}) translate(${W / 2 - cx}px, ${H / 2 - cy}px)`,
         transformOrigin: '50% 50%', filter: toOutro ? `blur(${toOutro * 18}px) brightness(${1 - toOutro * 0.55})` : undefined,
       }}>
-        <Img src={staticFile(`tour/${pic.name}`)} style={{ width: W, height: H }} />
+        {win ? (
+          <>
+            <Desk />
+            <div style={{
+              position: 'absolute', left: win.x, top: win.y, width: win.w, height: win.h, borderRadius: 12 * win.k, overflow: 'hidden',
+              boxShadow: '0 0 0 1px rgba(0,0,0,0.6), 0 40px 120px rgba(0,0,0,0.65), 0 12px 32px rgba(0,0,0,0.4)',
+              opacity: open, transform: `scale(${0.94 + 0.06 * open})`,
+            }}>
+              {img}
+              <TrafficLights k={win.k} />
+              <div style={{ position: 'absolute', inset: 0, borderRadius: 12 * win.k, boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.14)' }} />
+            </div>
+          </>
+        ) : img}
       </AbsoluteFill>
     </AbsoluteFill>
   );
 };
 
+/** The desk under the app's window: the site's near-black, the stage light from above. */
+const Desk = () => (
+  <AbsoluteFill style={{
+    background: 'radial-gradient(ellipse 75% 70% at 28% -8%, rgba(167,139,250,0.75), transparent 72%), radial-gradient(ellipse 65% 65% at 82% -4%, rgba(244,114,182,0.55), transparent 72%), radial-gradient(ellipse 90% 40% at 50% 110%, rgba(124,156,255,0.18), transparent 70%), #0e0e0e',
+  }} />
+);
+
+/** macOS's window buttons, where the app puts them (tauri.conf.json: trafficLightPosition). */
+const TrafficLights = ({ k }: { k: number }) => (
+  <div style={{ position: 'absolute', left: 13 * k, top: 10 * k, display: 'flex', gap: 8 * k }}>
+    {['#ff5f57', '#febc2e', '#28c840'].map((c) => (
+      <i key={c} style={{ width: 12 * k, height: 12 * k, borderRadius: '50%', background: c, boxShadow: 'inset 0 0 0 0.5px rgba(0,0,0,0.25)' }} />
+    ))}
+  </div>
+);
+
 /** One caption per chapter, low and centred, from the story's own words. */
 const Captions = () => {
+  const { MARKS, FOOTAGE_END, OUTRO_START, frameOf } = useCut();
   const frame = useCurrentFrame();
   const caps = MARKS.filter((m) => m.caption).map((m, i, all) => {
     const from = frameOf(m.at) + 6;
@@ -83,6 +121,7 @@ const Captions = () => {
 
 /** While the export plays faster than life, a quiet note says so. */
 const SpedUp = () => {
+  const { FOOTAGE_END, frameOf, mark, spedUp } = useCut();
   const frame = useCurrentFrame();
   const from = frameOf(mark('progress'));
   if (!spedUp(frame)) return null;
@@ -97,6 +136,7 @@ const SpedUp = () => {
 
 /** The name, held back until the end, over the stage light. */
 const Outro = () => {
+  const { OUTRO_START } = useCut();
   const frame = useCurrentFrame() - OUTRO_START;
   if (frame < -12) return null;
   const rise = (at: number) => interpolate(frame, [at, at + 16], [0, 1], { ...clamp, easing: Easing.out(Easing.cubic) });
@@ -134,6 +174,7 @@ const Outro = () => {
  * playhead is on, as the console plays it; under the rest once paused, out with the name.
  */
 const Sound = () => {
+  const { LENGTH, frameOf, mark } = useCut();
   const play = frameOf(mark('playing')), pause = frameOf(mark('paused'));
   const end = LENGTH;
   return (
@@ -152,13 +193,15 @@ const Sound = () => {
   );
 };
 
-export const Demo = () => (
-  <AbsoluteFill style={{ backgroundColor: '#0e0e0e' }}>
-    <Footage />
-    <Captions />
-    <SpedUp />
-    <Outro />
-    <Sound />
-  </AbsoluteFill>
+export const Demo = ({ cut }: { cut: CutName }) => (
+  <CutContext.Provider value={CUTS[cut]}>
+    <AbsoluteFill style={{ backgroundColor: '#0e0e0e' }}>
+      <Footage />
+      <Captions />
+      <SpedUp />
+      <Outro />
+      <Sound />
+    </AbsoluteFill>
+  </CutContext.Provider>
 );
 
