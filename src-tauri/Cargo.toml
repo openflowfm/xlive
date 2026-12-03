@@ -1,6 +1,6 @@
 [package]
 name = "xlive"
-version = "0.1.1"
+version = "0.1.2"
 description = "xlive[flow]: X-Live SD card recordings to DAW stems"
 authors = ["open[flow]"]
 license = "MIT"
