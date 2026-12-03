@@ -11,14 +11,18 @@
     "app:build": "tauri build",
     "build": "vite build",
     "preview": "vite preview",
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p .",
+    "storybook": "storybook dev -p ${PORT:-6006} --no-open",
+    "build-storybook": "storybook build -o storybook-static"
   },
   "license": "MIT",
   "devDependencies": {
+    "@storybook/react-vite": "^10.6.1",
     "@tauri-apps/cli": "^2.13.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "storybook": "^10.6.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
   },

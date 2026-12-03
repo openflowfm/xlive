@@ -7,3 +7,4 @@ src-tauri/gen/
 SE_LOG.BIN
 __pycache__/
 dist/
+storybook-static/
