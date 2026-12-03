@@ -526,3 +526,12 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
 .xl-page[data-side="closed"] .xl-window { grid-template-columns: 0 minmax(0, 1fr); }
 .xl-page[data-side="closed"] .xl-side { visibility: hidden; padding: 0; border: 0; overflow: hidden; }
 .xl-page[data-view="console"] .xl-window { max-width: none; }
+
+/* Strips use their room evenly: a band's knobs spread across the strip's width (not pushed to its
+   edges), and the bands share the knob area's height, each centred in its share, so no strip
+   leaves an empty middle or an empty foot above the faders. */
+.xl-strip .xl-knobs > .xl-band { flex: 1 0 auto; align-items: center; justify-content: space-evenly; }
+.xl-strip .xl-knobs > .xl-band.xl-sends { justify-content: space-evenly; }
+.xl-strip .xl-knobs > .xl-band > :nth-child(2), .xl-strip .xl-knobs > .xl-band > .xl-col:nth-child(2) { margin-top: 0; translate: 0 5px; }
+.xl-strip .xl-knobs > .xl-band > :first-child { translate: 0 -5px; }
+.xl-strip .xl-knobs > .xl-band-pan > * { translate: none; }
