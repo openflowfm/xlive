@@ -29,8 +29,11 @@ export interface World {
   exportSpeedup: number;
   /** The card's read speed, bytes a second (about what a WING card reads at). */
   readRate: number;
+  /** In the desktop app: how long after it opens the card in the reader is found (ms). */
+  cardAfter: number;
 }
-const world: World = { exportSpeedup: 60, readRate: 90e6 };
+const DEFAULTS: World = { exportSpeedup: 60, readRate: 90e6, cardAfter: 1400 };
+const world: World = { ...DEFAULTS };
 
 let items: Item[] = [];
 let notify: (items: Item[], select?: Item) => void = () => {};
@@ -41,12 +44,12 @@ let demoOnce: Promise<Item> | null = null;
 export function reset(w: Partial<World> = {}) {
   job?.cancel(); job = null;
   items = []; notify = () => {};
-  Object.assign(world, { exportSpeedup: 60, readRate: 90e6 }, w);
+  Object.assign(world, DEFAULTS, w);
   for (const k of Object.keys(localStorage)) if (k.startsWith('xlive.')) localStorage.removeItem(k);
 }
 
 async function cardItems(): Promise<Item[]> {
-  const location: Location = { key: CARD.name, name: CARD.name, kind: 'card', closable: true };
+  const location: Location = { key: CARD.name, name: CARD.name, kind: 'card', closable: !isApp };
   return Promise.all(CARD.sessions.map(async (c) => {
     const files = demoFiles(c);
     const session = await loadSession(c.id, files, { volume: CARD.name }) as Session;
@@ -56,12 +59,22 @@ async function cardItems(): Promise<Item[]> {
 
 const byDate = (a: Item, b: Item) => (b.session.started || '').localeCompare(a.session.started || '');
 
+/** The stories run as the desktop app when its shell is faked (tauri.ts); else as the web page. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const isApp = !!(window as any).__TAURI__;
+/** Free space where the app would write: the Mac's disk, and the card. */
+const FREE = { desktop: 412e9, card: 61e9 };
+
 export const backend: Backend = {
-  kind: 'browser',
+  kind: isApp ? 'app' : 'browser',
   canOpen: true,
   canExport: () => true,
-  free: () => null,
-  watch(fn) { notify = fn; },
+  free: (_it, dest) => (isApp ? (dest === 'desktop' ? FREE.desktop : dest === 'card' ? FREE.card : null) : null),
+  watch(fn) {
+    notify = fn;
+    // The app finds a mounted card by itself as it starts (the page needs Open Location).
+    if (isApp) setTimeout(() => { if (notify === fn) void backend.open(); }, world.cardAfter);
+  },
   async open() {
     const found = await cardItems();
     items = [...items.filter((i) => i.location.key !== CARD.name), ...found].sort(byDate);
@@ -93,7 +106,7 @@ export const backend: Backend = {
     const tick = () => {
       if (stop) return;
       const elapsed = ((performance.now() - t0) / 1000) * world.exportSpeedup, f = Math.min(1, elapsed / seconds);
-      if (f >= 1) { job = null; cb.done(where, seconds); return; }
+      if (f >= 1) { job = null; cb.done(where, seconds, isApp ? () => {} : undefined); return; }
       cb.progress({ done: total * f, total, rate: (total / seconds), elapsed, fileIndex: Math.floor(f * it.session.fileCount), fileCount: it.session.fileCount });
       setTimeout(tick, 100);
     };
@@ -102,4 +115,3 @@ export const backend: Backend = {
   cancel() { job?.cancel(); job = null; },
 };
 
-export const isApp = false;

@@ -1,10 +1,8 @@
-import type { Decorator, Meta, StoryObj } from '@storybook/react-vite';
-import { SkinProvider } from '@satoramoto/zen';
+import type { Meta, StoryObj } from '@storybook/react-vite';
 import { App } from '../App';
-import { ThemeEffects } from '../Themes';
-import { reset, type World } from './backend';
 import { Director } from './director';
 import * as act from './acts';
+import { beforeEach, withApp } from './frame';
 
 /**
  * xlive[flow]'s user stories, played on the real app. Each story starts from a clean page
@@ -17,26 +15,15 @@ import * as act from './acts';
  * the page plays it like the app does, so mute the tab if you'd rather not hear it. The video
  * is recorded muted and gets its soundtrack rendered offline.
  */
-interface Params { world?: Partial<World>; theme?: string; mode?: 'dark' | 'light' }
-
-const withApp: Decorator = (Story, { parameters }) => {
-  const p = parameters as Params;
-  return (
-    <SkinProvider key={`${p.theme}-${p.mode}`} defaultSkin={p.theme ?? 'visuals'} defaultMode={p.mode ?? 'dark'} bleed>
-      <ThemeEffects />
-      <Story />
-    </SkinProvider>
-  );
-};
-
 const meta = {
   title: 'xlive[flow]/User stories',
   component: App,
   decorators: [withApp],
-  beforeEach: ({ parameters }) => { reset((parameters as Params).world); },
+  beforeEach,
   parameters: { layout: 'fullscreen' },
 } satisfies Meta<typeof App>;
 export default meta;
+
 type Story = StoryObj<typeof meta>;
 
 /** The first screen: no card yet. */

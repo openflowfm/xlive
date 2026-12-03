@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 // engine underneath, a fake card on top), so the stories never touch a real card or disk.
 // Nothing here ships: the app's build starts from ui/index.html and never imports a story.
 const storyBackend = fileURLToPath(new URL('../ui/src/stories/backend.ts', import.meta.url));
+// The app's console module, as the stories' desktop app shows it (ui/src/stories/console.ts).
+const storyConsole = fileURLToPath(new URL('../ui/src/stories/console.ts', import.meta.url));
 
 const config: StorybookConfig = {
   framework: '@storybook/react-vite',
@@ -21,6 +23,7 @@ const config: StorybookConfig = {
         enforce: 'pre',
         async resolveId(id, importer) {
           if (id === './backend' && importer && !importer.includes('/stories/')) return storyBackend;
+          if (id === './audio/console' && importer?.endsWith('/ui/src/App.tsx')) return storyConsole;
           return null;
         },
       },

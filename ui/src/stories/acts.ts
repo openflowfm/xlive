@@ -1,15 +1,24 @@
 // The user stories' steps, shared by the stories (and so by the demo video's one take).
 import type { Director } from './director';
+import { isApp } from './backend';
 
 const q = (sel: string) => () => document.querySelector(sel);
 const session = (name: string) => () => [...document.querySelectorAll('.xl-sess')].find((e) => e.textContent?.includes(name));
 
-/** Open Location: the card's sessions appear, the newest selected, its waveforms drawing in. */
+/**
+ * The card: in the page, Open Location finds its sessions; the desktop app finds a mounted card
+ * by itself. Either way the newest show is selected and its waveforms draw in.
+ */
 export async function openCard(d: Director) {
-  d.chapter('open', 'Open the WING’s SD card');
-  if (window.__xliveCapture) window.__xliveTour!.marks.at(-1)!.caption = undefined; // the video opens on the page's own headline
-  await d.wait(900);
-  await d.click(d.named('Open Location'));
+  if (isApp) {
+    d.chapter('open', 'The WING’s SD card, found as the app opens');
+    await d.park(innerWidth * 0.62, innerHeight * 0.55);
+  } else {
+    d.chapter('open', 'Open the WING’s SD card');
+    if (window.__xliveCapture) window.__xliveTour!.marks.at(-1)!.caption = undefined; // the video opens on the page's own headline
+    await d.wait(900);
+    await d.click(d.named('Open Location'));
+  }
   await d.find(q('.xl-wave svg, .xl-wave canvas, .xl-wave path'));
   await d.wait(2500);
 }
@@ -68,10 +77,11 @@ export async function mix(d: Director) {
   await d.click(d.named(/^Group \d+$/), { settle: 900 });
   await d.type(q('input[aria-label="Group name"]'), 'Drums');
 
-  d.chapter('returns', 'Returns and inserts, with AU and VST3 in the desktop app');
+  d.chapter('returns', isApp ? 'Returns and inserts: Audio Units and VST3s on any strip' : 'Returns and inserts, with AU and VST3 in the desktop app');
   await d.drag(labelled('.xl-bus', /^Decay/i), 0, -30, { ms: 900 });
   await d.click(() => strip(13)?.querySelector('.xl-slot'), { settle: 900 });
-  await d.click(d.named('Delay', document, '.xl-pick-row'), { settle: 1200 });
+  // The app lists the Mac's Audio Units (and VST3s); the page has the console's own effects.
+  await d.click(isApp ? d.named(/^AUDelay/, document, '.xl-pick-row') : d.named('Delay', document, '.xl-pick-row'), { settle: 1200 });
 
   d.chapter('master', 'A mastering chain on the main mix');
   await d.drag(labelled('.xl-bus', /^Drive/i), 0, -34, { ms: 900 });
