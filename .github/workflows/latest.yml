@@ -1,0 +1,25 @@
+# The Latest release track: every merge to main builds a signed, notarised Mac app and the Windows
+# installer and publishes them to the rolling `latest-build` prerelease (see release.yml, track:
+# latest). Apps on the Latest track (Settings → Release track) update from it; Stable apps, "Get
+# the app" and openflow.fm/xlive/ only follow tagged vX.Y.Z releases.
+name: latest
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'video/**']
+
+permissions:
+  contents: write
+
+# A newer merge supersedes a build still running.
+concurrency:
+  group: latest-track
+  cancel-in-progress: true
+
+jobs:
+  build:
+    uses: ./.github/workflows/release.yml
+    with:
+      track: latest
+    secrets: inherit

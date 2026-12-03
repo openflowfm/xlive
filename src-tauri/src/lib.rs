@@ -185,30 +185,52 @@ fn cancel_export(state: State<'_, AppState>) {
     if let Some(c) = state.cancel.lock().unwrap().as_ref() { c.store(true, Ordering::Relaxed); }
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 // ---------------------------------------------------------------- updates
-// The app reads latest.json on GitHub's latest release (tauri.conf.json, plugins.updater), and
-// installs a newer signed bundle in place on request, then restarts.
+// Two release tracks. Stable reads latest.json on GitHub's latest release (tauri.conf.json,
+// plugins.updater): tagged vX.Y.Z releases only. Latest reads the rolling `latest-build`
+// prerelease, rebuilt from every merge to main (.github/workflows/latest.yml) with a version like
+// 0.1.3-latest.42, one patch ahead of the last stable so it always sorts above it.
+// A newer signed bundle is installed in place on request, then the app restarts.
+
+const LATEST_TRACK: &str = "https://github.com/openflowfm/xlive/releases/download/latest-build/latest.json";
 
 #[derive(Serialize)]
 struct UpdateInfo { version: String, notes: Option<String> }
 
-#[tauri::command]
-async fn update_check(app: tauri::AppHandle) -> Result<Option<UpdateInfo>, String> {
+fn updater_for(app: &tauri::AppHandle, track: &str) -> Result<tauri_plugin_updater::Updater, String> {
     use tauri_plugin_updater::UpdaterExt;
-    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    let mut builder = app.updater_builder();
+    if track == "latest" {
+        let url = tauri::Url::parse(LATEST_TRACK).map_err(|e| e.to_string())?;
+        builder = builder.endpoints(vec![url]).map_err(|e| e.to_string())?;
+    } else {
+        // Back on Stable from a Latest build (0.1.3-latest.42), the newest stable release (0.1.2)
+        // sorts below it, so it is offered anyway: leaving the Latest track takes you to Stable.
+        builder = builder.version_comparator(|current, release| {
+            release.version > current
+                || (!current.pre.is_empty() && release.version.pre.is_empty() && release.version != current)
+        });
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn update_check(app: tauri::AppHandle, track: Option<String>) -> Result<Option<UpdateInfo>, String> {
+    let updater = updater_for(&app, track.as_deref().unwrap_or("stable"))?;
+    let update = updater.check().await.map_err(|e| e.to_string())?;
     Ok(update.map(|u| UpdateInfo { version: u.version, notes: u.body }))
 }
 
 #[tauri::command]
-async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
-    use tauri_plugin_updater::UpdaterExt;
-    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+async fn update_install(app: tauri::AppHandle, track: Option<String>) -> Result<(), String> {
+    let updater = updater_for(&app, track.as_deref().unwrap_or("stable"))?;
+    let update = updater.check().await.map_err(|e| e.to_string())?;
     let Some(update) = update else { return Err("already up to date".into()) };
     update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
     app.restart();
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
