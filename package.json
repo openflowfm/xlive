@@ -27,7 +27,7 @@
     "vite": "^8.4.0"
   },
   "dependencies": {
-    "@satoramoto/zen": "github:satoramoto/zen#d47f7456a29f6c12083b8c8e05c4524519fa8233",
+    "@satoramoto/zen": "github:satoramoto/zen#eeb4094bea03796b43e6d5e74e291b301cac30d7",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   }
