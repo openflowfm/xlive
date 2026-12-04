@@ -1,5 +1,5 @@
 // Offline support: network first (so updates land at once), cached copy when offline.
-const CACHE = 'xlive-v2';
+const CACHE = 'xlive-v3';
 const SHELL = ['./', 'manifest.webmanifest', 'assets/icon.svg', 'assets/icon-192.png', 'assets/icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
