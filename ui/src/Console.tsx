@@ -108,6 +108,7 @@ function VU({ label }: { label: string }) {
 }
 
 type Hue = 1 | 2 | 3 | 4 | 5;
+type Tone = 'hf' | 'mf' | 'lf';
 
 /** A knob's glow: a fixed 0–1, or live: [source, factor], the source being the strip's signal
  *  (`sig`), its gain reduction (`gr`), or an EQ band's work (`eq0`–`eq2`, with what to use, while
@@ -119,8 +120,11 @@ type Glow = number | ['sig' | 'gr', number] | [`eq${0 | 1 | 2}`, number, number]
  *  hovered, turned or focused from the keyboard, so a bank of knobs stays quiet at rest. The readout
  *  is shown by CSS (and a data attribute set straight on the DOM for a drag), so hovering renders
  *  nothing; only a change of value updates its text, as it does the knob's. */
-function K({ label, value, min, max, step, text, name, center, onChange, hue, size = 'md', glow }: {
+function K({ label, value, min, max, step, text, name, center, onChange, hue, tone, size = 'md', glow }: {
   label: string; value: number; min: number; max: number; step: number; text: string; center?: boolean; hue?: Hue; onChange(v: number): void;
+  /** An EQ band's colour, as a console colour-codes its bands (HF red, MF green, LF brown), in
+   *  place of a theme hue. */
+  tone?: Tone;
   /** What a screen reader says it is, when the printed label is short for it (a send's return). */
   name?: string;
   /** lg the main controls (gain, comp, EQ gains), md most, sm a band's frequency, xs its Q. */
@@ -133,7 +137,7 @@ function K({ label, value, min, max, step, text, name, center, onChange, hue, si
   const g = glow === undefined || src ? undefined : clamp(glow as number, 0, 1);
   const spoken = `${name ?? label} ${text}`;
   return (
-    <span className="xl-k" data-size={size} data-hue={hue} data-glow={glow === undefined ? undefined : true} data-gsrc={src?.[0]} data-gmul={src?.[1]} data-galt={src?.[2]}
+    <span className="xl-k" data-size={size} data-hue={hue} data-tone={tone} data-glow={glow === undefined ? undefined : true} data-gsrc={src?.[0]} data-gmul={src?.[1]} data-galt={src?.[2]}
       style={g === undefined ? undefined : ({ '--xl-glow': g.toFixed(3) } as React.CSSProperties)}
       onPointerDown={turning}>
       <Knob label={label} value="" tip={spoken} name={spoken} fraction={(value - min) / (max - min)} origin={center ? 'center' : 'min'} hue={hue}
@@ -160,10 +164,10 @@ function turning(e: React.PointerEvent<HTMLElement>) {
 const fmtHz = (f: number) => (f >= 1000 ? `${+(f / 1000).toFixed(f >= 10000 ? 1 : 2)} kHz` : `${Math.round(f)} Hz`);
 
 /** A frequency knob: log travel, so every octave is the same turn. */
-function KF({ label, hz, lo, hi, onChange, hue, size = 'sm', glow }: { label: string; hz: number; lo: number; hi: number; onChange(hz: number): void; hue?: Hue; size?: 'md' | 'sm'; glow?: Glow }) {
+function KF({ label, hz, lo, hi, onChange, hue, tone, name, size = 'sm', glow }: { label: string; hz: number; lo: number; hi: number; onChange(hz: number): void; hue?: Hue; tone?: Tone; name?: string; size?: 'md' | 'sm'; glow?: Glow }) {
   const round = (f: number) => (f >= 1000 ? Math.round(f / 10) * 10 : Math.round(f));
   return (
-    <K label={label} value={Math.log2(clamp(hz, lo, hi))} min={Math.log2(lo)} max={Math.log2(hi)} step={1 / 12} hue={hue} size={size} glow={glow} text={fmtHz(hz)}
+    <K label={label} name={name} value={Math.log2(clamp(hz, lo, hi))} min={Math.log2(lo)} max={Math.log2(hi)} step={1 / 12} hue={hue} tone={tone} size={size} glow={glow} text={fmtHz(hz)}
       onChange={(x) => onChange(round(2 ** x))} />
   );
 }
@@ -382,6 +386,68 @@ interface StripHand { onHandle(e: React.PointerEvent): void; onBody(e: React.Poi
 /** The console's own handlers that every strip reaches without being handed them. */
 const Layout = createContext<{ widthDown(e: React.PointerEvent): void } | null>(null);
 
+/** The line between two EQ bands, as printed on a console: it steps across the strip along the
+ *  knobs' stagger, down to the right under a band whose right knob sits low (HF), up to the right
+ *  over one whose right knob sits high (LF). */
+function EqLine({ dir }: { dir: 'down' | 'up' }) {
+  return (
+    <svg className="xl-eqline" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden>
+      <polyline points={dir === 'down' ? '0,1 38,1 56,9 100,9' : '0,9 38,9 56,1 100,1'} vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
+/**
+ * The channel EQ laid out like a British console's EQ section: each band colour-coded (HF red,
+ * MF green, LF brown), its gain at the left and its frequency at the right, staggered, with
+ * stepped lines between the bands. MF's Q sits under its gain, and the section's name and IN key
+ * (the console's EQ select) sit across from it, between the bands, where the console prints
+ * EQUALISER.
+ */
+function EqSection({ x, on, who, set, glow }: {
+  x: StripState; on: boolean; who: string; set(p: Partial<StripState>): void;
+  glow(i: 0 | 1 | 2, gain: number, f?: number): Glow;
+}) {
+  return (
+    <div className="xl-eq" data-off={!on || undefined}>
+      <div className="xl-eqb" data-band="hf">
+        <span className="xl-col">
+          <b className="xl-eqb-name">HF</b>
+          <K label="dB" name="HF gain" value={x.high} min={-18} max={18} step={0.5} center tone="hf" size="lg" glow={glow(2, x.high)} text={db(x.high)} onChange={(v) => set({ high: v })} />
+        </span>
+        <span className="xl-col">
+          <KF label="kHz" name="HF frequency" hz={x.hfFreq ?? 8000} lo={1500} hi={18000} tone="hf" glow={glow(2, x.high, 0.6)} onChange={(v) => set({ hfFreq: v })} />
+        </span>
+      </div>
+      <EqLine dir="down" />
+      <div className="xl-eqb" data-band="mf">
+        <span className="xl-col">
+          <K label="dB" name="MF gain" value={x.mid} min={-18} max={18} step={0.5} center tone="mf" size="lg" glow={glow(1, x.mid)} text={db(x.mid)} onChange={(v) => set({ mid: v })} />
+          <b className="xl-eqb-name">MF</b>
+          <K label="Q" name="MF Q" value={x.mfQ ?? 0.7} min={0.3} max={4} step={0.1} tone="mf" size="xs" text={(x.mfQ ?? 0.7).toFixed(1)} onChange={(v) => set({ mfQ: v })} />
+        </span>
+        <span className="xl-col">
+          <KF label="kHz" name="MF frequency" hz={x.mfFreq ?? 1200} lo={200} hi={8000} tone="mf" glow={glow(1, x.mid, 0.6)} onChange={(v) => set({ mfFreq: v })} />
+          <span className="xl-eq-select" data-part="eq">
+            <span>EQ</span>
+            <Key label="IN" on={on} onToggle={(v) => set({ eqOn: v })} tip={`EQ in (${who})`} />
+          </span>
+        </span>
+      </div>
+      <EqLine dir="up" />
+      <div className="xl-eqb" data-band="lf">
+        <span className="xl-col">
+          <b className="xl-eqb-name">LF</b>
+          <K label="dB" name="LF gain" value={x.low} min={-18} max={18} step={0.5} center tone="lf" size="lg" glow={glow(0, x.low)} text={db(x.low)} onChange={(v) => set({ low: v })} />
+        </span>
+        <span className="xl-col">
+          <KF label="Hz" name="LF frequency" hz={x.lfFreq ?? 100} lo={30} hi={450} tone="lf" glow={glow(0, x.low, 0.6)} onChange={(v) => set({ lfFreq: v })} />
+        </span>
+      </div>
+    </div>
+  );
+}
+
 /** The strip's right edge: drag it to make every track wider or narrower, as in Ableton. */
 function WidthGrip() {
   const l = useContext(Layout);
@@ -451,22 +517,7 @@ function StripView({ c, group, rows, selected, moving, pairR, hand }: {
           <GR db={0} />
           <K label="Comp" value={x.comp} min={0} max={100} step={2} hue={3} size="lg" glow={compOn ? ['gr', 1 / 12] : 0} text={x.comp ? `${x.comp}%${compOn ? '' : ' (out)'}` : 'Off'} onChange={(v) => set({ comp: v })} />
         </Band>
-        <SecHead name="EQ" on={eqOn} onToggle={(on) => set({ eqOn: on })} tip={`EQ in (${who})`} />
-        <Band name="HF" className="xl-eqband" off={!eqOn}>
-          <K label="Gain" value={x.high} min={-18} max={18} step={0.5} center hue={1} size="lg" glow={band(2, x.high)} text={db(x.high)} onChange={(v) => set({ high: v })} />
-          <KF label="kHz" hz={x.hfFreq ?? 8000} lo={1500} hi={18000} hue={1} glow={band(2, x.high, 0.6)} onChange={(v) => set({ hfFreq: v })} />
-        </Band>
-        <Band name="MF" className="xl-eqband" off={!eqOn}>
-          <K label="Gain" value={x.mid} min={-18} max={18} step={0.5} center hue={1} size="lg" glow={band(1, x.mid)} text={db(x.mid)} onChange={(v) => set({ mid: v })} />
-          <span className="xl-col">
-            <KF label="kHz" hz={x.mfFreq ?? 1200} lo={200} hi={8000} hue={1} glow={band(1, x.mid, 0.6)} onChange={(v) => set({ mfFreq: v })} />
-            <K label="Q" value={x.mfQ ?? 0.7} min={0.3} max={4} step={0.1} hue={1} size="xs" text={(x.mfQ ?? 0.7).toFixed(1)} onChange={(v) => set({ mfQ: v })} />
-          </span>
-        </Band>
-        <Band name="LF" className="xl-eqband" off={!eqOn}>
-          <K label="Gain" value={x.low} min={-18} max={18} step={0.5} center hue={1} size="lg" glow={band(0, x.low)} text={db(x.low)} onChange={(v) => set({ low: v })} />
-          <KF label="Hz" hz={x.lfFreq ?? 100} lo={30} hi={450} hue={1} glow={band(0, x.low, 0.6)} onChange={(v) => set({ lfFreq: v })} />
-        </Band>
+        <EqSection x={x} on={eqOn} who={who} set={set} glow={band} />
         {returns.length > 0 && (
           <Band name="SEND" className="xl-sends">
             {returns.map((r, i) => (

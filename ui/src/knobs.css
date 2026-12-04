@@ -11,6 +11,11 @@
 .xl-k[data-hue="3"] { --xl-c: var(--hue-3); }
 .xl-k[data-hue="4"] { --xl-c: var(--hue-4); }
 .xl-k[data-hue="5"] { --xl-c: var(--hue-5); }
+/* An EQ band's knobs take the band's colour (see .xl-eq), for the ring's lit arc as well. */
+.xl-k[data-tone] { --hue: var(--xl-c); }
+.xl-k[data-tone="hf"] { --xl-c: var(--xl-eq-hf); }
+.xl-k[data-tone="mf"] { --xl-c: var(--xl-eq-mf); }
+.xl-k[data-tone="lf"] { --xl-c: var(--xl-eq-lf); }
 .xl-k[data-glow] .yh-knob__dial::before {
   /* The activity arc: from the knob's start, round as far as it's working (270° travel). */
   content: ""; position: absolute; inset: -3px; border-radius: 50%; pointer-events: none;
@@ -44,6 +49,8 @@
    two staggered columns, each readout grows inwards from its knob's outer edge instead. */
 .xl-band > :first-child:not(:only-child) .xl-k-read { left: 0; transform: translateY(-35%); }
 .xl-band > :nth-child(2):last-child .xl-k-read { left: auto; right: 0; transform: translateY(-35%); }
+.xl-eqb > .xl-col:first-child .xl-k-read { left: 0; transform: translateY(-35%); }
+.xl-eqb > .xl-col:last-child .xl-k-read { left: auto; right: 0; transform: translateY(-35%); }
 @media (prefers-reduced-motion: no-preference) {
   .xl-k-read { transition: opacity .08s; }
   @starting-style { .xl-k:is(:hover, [data-turning], :has(:focus-visible)) .xl-k-read { opacity: 0; } }
