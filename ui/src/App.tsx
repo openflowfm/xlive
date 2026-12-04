@@ -5,6 +5,7 @@ import { hms, outputBytes } from './engine/core.js';
 import { ThemeChooser } from './Themes';
 import { TrackChooser, UpdateButton, savedTrack, type Track } from './Update';
 import { OutputChooser } from './AudioOutput';
+import { Outputs } from './Outputs';
 import { ConsoleView } from './Console';
 import { SessionBar } from './Overview';
 import { DeskProvider, useDesk } from './live';
@@ -38,7 +39,7 @@ export function App() {
   const [bits, setBits] = useState(24);
   const [dest, setDest] = useState<Dest>('desktop');
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
-  const [sheet, setSheet] = useState<'settings' | 'how' | null>(null);
+  const [sheet, setSheet] = useState<'settings' | 'how' | 'outputs' | null>(null);
   const [track, setTrack] = useState<Track>(savedTrack);
   const busy = status.kind === 'running';
   const [view, setView] = useState(0); // 0: Channels (export), 1: Console (mix)
@@ -276,6 +277,7 @@ export function App() {
         )}
         <i className="xl-rule" />
         <Button label="?" size="icon" variant="quiet" name="How it works" tip="How it works" onPress={() => setSheet('how')} />
+        {engine?.native && <Button label="Outputs" variant="quiet" popup="dialog" tip="Direct outs: each channel to its own hardware output" onPress={() => setSheet('outputs')} />}
         <Button label={isApp ? 'Settings' : 'Theme'} variant="quiet" popup="dialog" onPress={() => setSheet('settings')} />
         {!isApp && <Downloads />}
         {isApp && <UpdateButton track={track} />}
@@ -348,6 +350,7 @@ export function App() {
         </Sheet>
       )}
       {sheet === 'how' && <How onClose={() => setSheet(null)} />}
+      {sheet === 'outputs' && engine?.native && <Outputs engine={engine} onClose={() => { setSheet(null); if (cur) saveSoon(engine, cur.session.id); }} />}
     </div>
     </DeskProvider>
   );

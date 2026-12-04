@@ -73,14 +73,14 @@ pub fn open(choice: &OutputChoice, sr: u32) -> Result<Opened, String> {
     Ok(Opened { device, config, channels, first, note })
 }
 
-/// One block of the master into an interleaved device buffer: `l`/`r` onto outputs `first` and
-/// `first + 1`, every other output silent. A mono device gets the two summed.
-pub fn write_master(out: &mut [f32], channels: usize, first: usize, l: &[f32], r: &[f32]) {
+/// One block into an interleaved device buffer: the master's `l`/`r` onto outputs `first` and
+/// `first + 1` (a mono device gets the two summed), plus the direct outs, `direct[i]` onto
+/// output `i`. Where both land on one output they add; every output is held to full scale.
+pub fn write(out: &mut [f32], channels: usize, first: usize, l: &[f32], r: &[f32], direct: &[Vec<f32>]) {
     for (k, o) in out.chunks_exact_mut(channels).take(l.len()).enumerate() {
         o.fill(0.0);
-        if channels == 1 { o[0] = (l[k] + r[k]) * 0.5; continue; }
-        o[first] = l[k];
-        o[first + 1] = r[k];
+        if channels == 1 { o[0] = (l[k] + r[k]) * 0.5; } else { o[first] = l[k]; o[first + 1] = r[k]; }
+        for (x, d) in o.iter_mut().zip(direct) { *x = (*x + d[k]).clamp(-1.0, 1.0); }
     }
 }
 
@@ -91,7 +91,7 @@ mod tests {
     #[test]
     fn master_lands_on_the_chosen_pair() {
         let mut out = vec![9.0; 3 * 8];
-        write_master(&mut out, 8, 2, &[0.5, 0.25, -1.0], &[-0.5, 0.75, 1.0]);
+        write(&mut out, 8, 2, &[0.5, 0.25, -1.0], &[-0.5, 0.75, 1.0], &[]);
         for (k, f) in out.chunks(8).enumerate() {
             let want_l = [0.5, 0.25, -1.0][k];
             let want_r = [-0.5, 0.75, 1.0][k];
@@ -102,7 +102,15 @@ mod tests {
     #[test]
     fn mono_device_gets_the_sum() {
         let mut out = vec![9.0; 2];
-        write_master(&mut out, 1, 0, &[0.5, 1.0], &[0.25, 0.0]);
+        write(&mut out, 1, 0, &[0.5, 1.0], &[0.25, 0.0], &[]);
         assert_eq!(out, vec![0.375, 0.5]);
+    }
+
+    #[test]
+    fn direct_outs_add_to_their_outputs_and_clip_at_full_scale() {
+        let mut out = vec![0.0; 2 * 4];
+        let direct = vec![vec![0.0; 2], vec![0.75, 0.0], vec![0.1, 0.2], vec![0.0, -3.0]];
+        write(&mut out, 4, 0, &[0.0, 0.0], &[0.5, 0.0], &direct);
+        assert_eq!(out, vec![0.0, 1.0, 0.1, 0.0, 0.0, 0.0, 0.2, -1.0]);
     }
 }

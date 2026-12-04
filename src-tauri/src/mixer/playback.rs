@@ -155,7 +155,7 @@ impl Engine {
         let shared = Arc::new(Shared::default());
         shared.pos.store(start, Ordering::Relaxed);
         self.shared = shared.clone();
-        self.mixer.lock().unwrap().reset();
+        { let mut m = self.mixer.lock().unwrap(); m.reset(); m.set_outputs(channels); }
 
         // The reader runs ahead of the device, filling a queue the audio callback drains.
         let (mut tx, mut rx) = rtrb::RingBuffer::<Chunk>::new(AHEAD);
@@ -198,8 +198,11 @@ impl Engine {
                 let n = (frames - done).min(c.frames - *off).min(MAX_BLOCK);
                 let mut ins: [&[f32]; 64] = [&[]; 64];
                 for (li, slot) in ins.iter_mut().enumerate().take(nlive.min(64)) { *slot = &c.data[li * c.frames + *off..li * c.frames + *off + n]; }
-                if let Ok(mut m) = mixer.lock() { m.process(&ins[..nlive.min(64)], &mut l[..n], &mut r[..n]); }
-                output::write_master(&mut out[done * channels..(done + n) * channels], channels, first, &l[..n], &r[..n]);
+                let o = &mut out[done * channels..(done + n) * channels];
+                match mixer.lock() {
+                    Ok(mut m) => { m.process(&ins[..nlive.min(64)], &mut l[..n], &mut r[..n]); output::write(o, channels, first, &l[..n], &r[..n], &m.outs); }
+                    Err(_) => o.fill(0.0),
+                }
                 cs.pos.store(c.start + (*off + n) as u64, Ordering::Relaxed);
                 *off += n;
                 done += n;
@@ -232,6 +235,7 @@ impl Engine {
         let total = ((seconds * s.sample_rate as f64) as u64).min(s.frames - start) as usize;
         let mut m = self.mixer.lock().unwrap();
         m.reset();
+        m.set_outputs(0); // the mix only: direct outs are for a device
         let live = m.live.clone();
         let mut out = Vec::with_capacity(total * 2);
         let (mut l, mut r) = (vec![0.0f32; MAX_BLOCK], vec![0.0f32; MAX_BLOCK]);
@@ -300,7 +304,7 @@ mod tests {
         if let (Some(au), Some(&c)) = (&au, live.first()) {
             strips[c].inserts.push(InsertState { id: "au1".into(), kind: "au".into(), plugin: au.id.clone(), name: au.name.clone(), vendor: au.vendor.clone(), ..Default::default() });
         }
-        let snap = Snapshot { strips, returns: vec![ReturnState { name: "Reverb".into(), inserts: vec![b("rv", "reverb")], ..Default::default() }, ReturnState { name: "Delay".into(), inserts: vec![b("dl", "delay")], ..Default::default() }], master: MasterState::default(), groups: vec![crate::mixer::GroupState { id: "g".into(), name: "Drums".into(), hue: 1, members: live.iter().take(6).copied().collect(), folded: false, bus: StripState { comp: 30.0, sends: vec![10.0, 0.0], ..Default::default() } }], links: vec![], off: vec![] };
+        let snap = Snapshot { strips, returns: vec![ReturnState { name: "Reverb".into(), inserts: vec![b("rv", "reverb")], ..Default::default() }, ReturnState { name: "Delay".into(), inserts: vec![b("dl", "delay")], ..Default::default() }], master: MasterState::default(), groups: vec![crate::mixer::GroupState { id: "g".into(), name: "Drums".into(), hue: 1, members: live.iter().take(6).copied().collect(), folded: false, bus: StripState { comp: 30.0, sends: vec![10.0, 0.0], ..Default::default() } }], links: vec![], off: vec![], tap: Default::default() };
         let failed = e.apply(snap);
         assert!(failed.is_empty(), "{failed:?}");
         let from = (s.duration / 2.0).max(0.0);
