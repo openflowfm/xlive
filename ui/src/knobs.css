@@ -3,7 +3,9 @@
    hue. --xl-glow (0–1) comes from the engine's meters (an EQ band by how far it moves the level,
    the comp by its gain reduction, the gain and sends by the signal through them). */
 @property --xl-glow { syntax: '<number>'; inherits: true; initial-value: 0; }
-.xl-k[data-glow] { --xl-c: var(--accent); transition: --xl-glow .14s linear; }
+/* No transition on --xl-glow: animating a registered inherited property restyles each knob's
+   subtree on every frame (the meters already move it every frame). */
+.xl-k[data-glow] { --xl-c: var(--accent); }
 .xl-k[data-hue="1"] { --xl-c: var(--hue-1); }
 .xl-k[data-hue="2"] { --xl-c: var(--hue-2); }
 .xl-k[data-hue="3"] { --xl-c: var(--hue-3); }
@@ -22,6 +24,6 @@
   content: ""; position: absolute; inset: -6px; border-radius: 50%; pointer-events: none; z-index: -1;
   background: radial-gradient(closest-side, color-mix(in oklab, var(--xl-c) 70%, transparent), transparent);
   opacity: calc(var(--xl-glow) * .9);
-  filter: blur(calc(2px + var(--xl-glow) * 3px));
+  /* A fixed blur, so a change in glow is a change in opacity, not a re-raster of the blur. */
+  filter: blur(4px);
 }
-@media (prefers-reduced-motion: reduce) { .xl-k[data-glow] { transition: none; } }

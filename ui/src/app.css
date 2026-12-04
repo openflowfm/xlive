@@ -202,7 +202,7 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
 .xl-ch[data-on] .xl-wave path { fill: color-mix(in oklab, var(--success) 80%, var(--text-1)); }
 .xl-wave[data-silent] { opacity: .5; }
 .xl-wave-wait { position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--border); }
-.xl-wave-ph { position: absolute; top: 0; bottom: 0; left: calc(var(--xl-ph, 0) * 100%); width: 1px; background: var(--accent); pointer-events: none; }
+.xl-wave-ph { position: absolute; top: 0; bottom: 0; left: 0; width: 1px; background: var(--accent); transform: translateX(calc(var(--xl-ph, 0) * 100cqw)); will-change: transform; pointer-events: none; }
 .xl-wave-tag { position: absolute; left: var(--space-1); top: 2px; font-size: var(--xl-type-micro); letter-spacing: var(--xl-track-micro); color: var(--text-3); pointer-events: none; }
 
 /* Meters and progress rails (the theme previews and the export panel). */
@@ -248,8 +248,8 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
 .xl-ov-song[data-on] { background: color-mix(in oklab, var(--accent) 22%, transparent); }
 .xl-ov-song b { position: absolute; left: 3px; top: 2px; font-size: var(--xl-type-micro); font-weight: var(--weight-strong); color: var(--text-2); line-height: 1; font-variant-numeric: tabular-nums; }
 .xl-ov-song[data-on] b { color: var(--text-1); }
-.xl-ov-played { position: absolute; left: 0; top: 0; bottom: 0; background: color-mix(in oklab, var(--text-1) 6%, transparent); pointer-events: none; }
-.xl-ov-head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; }
+.xl-ov-played { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; transform-origin: left; transform: scaleX(var(--xl-ov-t, 0)); will-change: transform; background: color-mix(in oklab, var(--text-1) 6%, transparent); pointer-events: none; }
+.xl-ov-head { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; margin-left: -1px; background: var(--accent); transform: translateX(calc(var(--xl-ov-t, 0) * 100cqw)); will-change: transform; pointer-events: none; }
 .xl-ov-hover { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in oklab, var(--text-1) 45%, transparent); pointer-events: none; }
 .xl-ov-marker { position: absolute; bottom: 0; width: 0; height: 0; margin-left: -4px; border: 4px solid transparent; border-bottom: 6px solid var(--warning); pointer-events: none; }
 .xl-ov-tip {
@@ -307,8 +307,11 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
   text-transform: uppercase; letter-spacing: var(--xl-track-micro); color: var(--text-1);
 }
 .xl-scribble input::placeholder { color: var(--text-4); font-weight: var(--weight-body); }
-.xl-vu { flex: none; width: 7px; display: flex; flex-direction: column; gap: 1px; padding: 1px; }
-.xl-vu i { flex: 1; min-height: 2px; border-radius: 1px; background: color-mix(in oklab, var(--success) 18%, var(--surface-2)); transition: background .06s; }
+.xl-vu { flex: none; width: 7px; display: flex; flex-direction: column; gap: 1px; padding: 1px; position: relative; overflow: clip; }
+/* The lit ladder's window (see VU in Console.tsx): moved by transforms only, on its own layer. */
+.xl-vu-lit { position: absolute; inset: 1px; overflow: hidden; transform: translateY(100%); will-change: transform; pointer-events: none; }
+.xl-vu-lit > span { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 1px; transform: translateY(-100%); will-change: transform; }
+.xl-vu i { flex: 1; min-height: 2px; border-radius: 1px; background: color-mix(in oklab, var(--success) 18%, var(--surface-2)); }
 .xl-vu i[data-zone="amber"] { background: color-mix(in oklab, var(--warning) 18%, var(--surface-2)); }
 .xl-vu i[data-zone="red"] { background: color-mix(in oklab, var(--danger) 18%, var(--surface-2)); }
 .xl-vu i[data-on] { background: var(--success); }
@@ -398,7 +401,12 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
    printed band lines, each band's name at its right edge; keys are zen LampButtons; the knob area
    and the fader area share the height at a line you can drag (--xl-lower), and every track is
    --xl-track wide. The master is a mastering chain under a VU pair. */
-.xl-console { --xl-track: 80px; --xl-lower: 250px; flex-direction: column; gap: var(--space-1); }
+/* --xl-track and --xl-lower don't inherit: each is set only on the elements that use it (by the
+   console's own sizes sheet, see ConsoleView), so dragging a size restyles those elements and not
+   every node under the console. */
+@property --xl-track { syntax: '<length>'; inherits: false; initial-value: 80px; }
+@property --xl-lower { syntax: '<length>'; inherits: false; initial-value: 250px; }
+.xl-console { flex-direction: column; gap: var(--space-1); }
 .xl-ctools { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 2px; height: var(--xl-control-h-compact); padding: 0 2px; font-size: var(--xl-type-caption); }
 .xl-ctools .lib-button, .xl-ctools .yh-button { --control-h: var(--xl-control-h-compact); font-size: var(--xl-type-caption); padding-inline: var(--xl-control-pad-compact); }
 .xl-ctools-hint { white-space: nowrap; padding-inline: var(--space-1); }
@@ -611,3 +619,9 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
 .xl-side-grip { position: absolute; top: 0; bottom: 0; right: -3px; width: 6px; cursor: col-resize; z-index: 5; touch-action: none; }
 .xl-side-grip:hover { background: linear-gradient(90deg, transparent 2px, var(--accent) 2px, var(--accent) 4px, transparent 4px); }
 html[data-resizing="col"], html[data-resizing="col"] * { cursor: col-resize !important; user-select: none !important; }
+
+/* The playheads move by transform, measured against their wave's width (container units), so a
+   frame of playback is compositor work: no layout, and no restyle beyond the line itself. */
+.xl-wave, .xl-ov { container-type: inline-size; }
+/* The fader's meter (zen draws it by height, a layout per reading): by scale instead. */
+.xl-console .yh-fader__meter::after { height: 100%; transform: scaleY(var(--yh-fader-m, 0)); transform-origin: bottom; will-change: transform; }

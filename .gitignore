@@ -8,3 +8,4 @@ SE_LOG.BIN
 __pycache__/
 dist/
 storybook-static/
+dist-perf/

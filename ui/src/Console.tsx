@@ -1,11 +1,12 @@
 import { createPortal } from 'react-dom';
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Fader, InsertSlot, Knob, Popover, SearchField, Surface, Text } from '@satoramoto/zen';
 import {
   BUILTINS, MAX_RETURNS, SLOTS, builtin, faderDb, letter, pairName, uid,
   type BuiltinId, type GroupState, type InsertState, type MasterState, type MixEngine, type ReturnState, type StripState,
 } from './audio/mix';
 import { plugins, type PluginInfo } from './audio/native';
+import { useConsole, useTrack, type Frame, type TrackId } from './live';
 import './knobs.css';
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -14,65 +15,118 @@ const signed = (v: number, d = 1) => `${v > 0 ? '+' : ''}${v.toFixed(d)}`;
 const HUES = [3, 4, 5, 1, 2] as const;
 const hueOf = (r: number) => HUES[r % HUES.length];
 
-interface Meter {
-  strips: number[]; returns: number[]; groups: number[]; master: number;
-  /** Gain reduction in dB, per channel and group bus, and the master's. */
-  gr: number[]; groupGr: number[]; masterGr: number;
-  /** EQ bands' engagement (LF, MF, HF), 0–1, per channel and group bus (none from the browser). */
-  eq: [number, number, number][]; groupEq: [number, number, number][];
-  /** The master's sides on the meter scale, their RMS (linear) for the VUs, and LUFS. */
-  lr: [number, number]; vu: [number, number]; lufs: number;
+/**
+ * The meters, painted from the live bus (see live.ts): each frame's levels go straight onto the
+ * meter elements the strips render (each fader's meter, the VU segments, the signal LED, the GR
+ * ladders, the knobs' glow, the master's needles and LUFS). A frame re-renders nothing, and only
+ * the elements whose reading changed are touched.
+ */
+const STEPS = [15, 10, 6, 4, 2, 1];
+// Peaks as meters read them: a dB scale from -60 to +6.
+const scale = (p: number) => (p <= 0.001 ? 0 : clamp((20 * Math.log10(p) + 60) / 66, 0, 1));
+function useMeterPainter(root: React.RefObject<HTMLElement | null>) {
+  const [, desk] = useConsole();
+  const engine = desk.engine!;
+  const paint = useMemo(() => {
+    const put = (el: Element | null | undefined, k: string, v: string) => { const st = (el as HTMLElement | null)?.style; if (st && st.getPropertyValue(k) !== v) st.setProperty(k, v); };
+    const flag = (el: Element, a: string, on: boolean) => { if (el.hasAttribute(a) !== on) { if (on) el.setAttribute(a, ''); else el.removeAttribute(a); } };
+    const vu = (el: Element | undefined, v: number) => {
+      const win = el?.lastElementChild; if (!win) return;
+      const off = (1 - Math.round(v * 24) / 24) * 100; // whole segments
+      put(win, 'transform', `translateY(${off}%)`); put(win.firstElementChild, 'transform', `translateY(${-off}%)`);
+    };
+    const ladder = (el: Element | null, gr: number) => { if (el) el.querySelectorAll('i').forEach((i, k) => flag(i, 'data-on', gr >= STEPS[k])); };
+    const strip = (el: Element, sig: number, gr: number, eq: [number, number, number] | undefined, sigR?: number) => {
+      put(el.querySelector('.yh-fader__meter'), '--yh-fader-m', sig.toFixed(3));
+      const vus = el.querySelectorAll(':scope .xl-strip-fader > .xl-vu');
+      vu(vus[0], sig); if (sigR !== undefined) vu(vus[1], sigR);
+      const led = el.querySelector('.xl-led'); if (led) { flag(led, 'data-on', sig > 0.02); flag(led, 'data-hot', sig > 0.97); }
+      ladder(el.querySelector('.xl-band-dyn:not([data-off]) .xl-gr'), gr);
+      for (const k of el.querySelectorAll<HTMLElement>('.xl-k[data-gsrc]')) {
+        const src = k.dataset.gsrc!, mul = +k.dataset.gmul!;
+        // An EQ band without the engine's own reading (the browser's) goes by its gain while there's signal.
+        const v = src === 'sig' ? sig : src === 'gr' ? gr : eq ? eq[+src.slice(2)] : (sig > 0.02 ? +k.dataset.galt! / (mul || 1) : 0);
+        put(k, '--xl-glow', clamp(v * mul, 0, 1).toFixed(3));
+      }
+    };
+    let quiet = false;
+    return (f: Frame) => {
+      const r = root.current; if (!r) return;
+      const l = f.levels;
+      // Stopped: one pass to bring everything down, then nothing until it plays again.
+      if (!l) { if (quiet) return; quiet = true; } else quiet = false;
+      const S = (i: number) => (l ? scale(l.strips[i] ?? 0) : 0);
+      const right = new Map(engine.links.map(([a, b]) => [a, b]));
+      for (const el of r.querySelectorAll<HTMLElement>('.xl-strip[data-ch]')) {
+        const c = +el.dataset.ch!, rr = right.get(c);
+        strip(el, S(c), l?.gr?.[c] ?? 0, l?.eq?.[c], rr === undefined ? undefined : S(rr));
+      }
+      for (const el of r.querySelectorAll<HTMLElement>('.xl-strip[data-gbus]')) { const g = +el.dataset.gbus!; strip(el, l ? scale(l.groups?.[g] ?? 0) : 0, l?.groupGr?.[g] ?? 0, l?.groupEq?.[g]); }
+      r.querySelectorAll('.xl-strip-return').forEach((el, i) => strip(el, l ? scale(l.returns[i] ?? 0) : 0, 0, undefined));
+      const m = r.querySelector('.xl-strip-master');
+      if (m) {
+        put(m.querySelector('.yh-fader__meter'), '--yh-fader-m', (l ? scale(l.master) : 0).toFixed(3));
+        const vus = m.querySelectorAll('.xl-strip-fader > .xl-vu');
+        vu(vus[0], l ? scale(l.lr?.[0] ?? l.master) : 0); vu(vus[1], l ? scale(l.lr?.[1] ?? l.master) : 0);
+        m.querySelectorAll('.xl-needle-hand').forEach((h, i) => put(h, 'transform', `rotate(${needleDeg(l?.vu?.[i] ?? 0)}deg)`));
+        ladder(m.querySelector('.xl-gr-wide .xl-gr'), l?.masterGr ?? 0);
+        // The readout's own text node, so React's stays the one it knows.
+        const lu = m.querySelector('.xl-lufs b')?.firstChild, t = l && (l.lufs ?? -70) > -69 ? l.lufs!.toFixed(1) : '—';
+        if (lu && lu.nodeValue !== t) lu.nodeValue = t;
+      }
+    };
+  }, [engine, root]);
+  useEffect(() => desk.onFrame(paint), [desk, paint]);
 }
-const EMPTY: Meter = { strips: [], returns: [], groups: [], master: 0, gr: [], groupGr: [], masterGr: 0, eq: [], groupEq: [], lr: [0, 0], vu: [0, 0], lufs: -70 };
 
-function useMeters(engine: MixEngine | null) {
-  const [m, setM] = useState(EMPTY);
-  useEffect(() => {
-    if (!engine) return;
-    // Peaks as meters read them: a dB scale from -60 to +6.
-    const scale = (p: number) => (p <= 0.001 ? 0 : clamp((20 * Math.log10(p) + 60) / 66, 0, 1));
-    const id = window.setInterval(() => {
-      if (!engine.player.isPlaying) return setM(EMPTY);
-      const l = engine.levels();
-      setM({
-        strips: l.strips.map(scale), returns: l.returns.map(scale), groups: (l.groups ?? []).map(scale), master: scale(l.master),
-        gr: l.gr ?? [], groupGr: l.groupGr ?? [], masterGr: l.masterGr ?? 0, eq: l.eq ?? [], groupEq: l.groupEq ?? [],
-        lr: [scale(l.lr?.[0] ?? l.master), scale(l.lr?.[1] ?? l.master)], vu: l.vu ?? [0, 0], lufs: l.lufs ?? -70,
-      });
-    }, 60);
-    return () => window.clearInterval(id);
-  }, [engine]);
-  return m;
+/** The needle's angle for an RMS level: -20 to +3 VU, 0 VU at -18 dBFS, on a printed scale that
+ *  follows voltage (the bottom squeezed, 0 VU far right, as on a real one). */
+function needleDeg(rms: number) {
+  const dbfs = rms > 1e-6 ? 20 * Math.log10(rms) : -80;
+  const vu = clamp(dbfs + 18, -20, 3);
+  const t = (v: number) => clamp((10 ** (v / 20) - 0.1) / (10 ** (3 / 20) - 0.1), 0, 1);
+  return -48 + 96 * t(vu);
 }
 
 /** A vertical meter beside the fader: segments from -60 to +6 dB, amber near 0, red over. */
-function VU({ value, label }: { value: number; label: string }) {
+function VU({ label }: { label: string }) {
   const SEG = 24;
-  const lit = Math.round(value * SEG);
+  const segs = (on?: boolean) => Array.from({ length: SEG }, (_, i) => {
+    const n = SEG - 1 - i; // top segment first
+    const zone = n >= SEG - 2 ? 'red' : n >= SEG - 5 ? 'amber' : 'green';
+    return <i key={i} data-zone={zone} data-on={on || undefined} />;
+  });
+  // The unlit ladder, and over it the lit one seen through a window from the bottom up. The meters
+  // slide the window and its contents in opposite directions (two transforms), so the lit segments
+  // stay put and a reading is compositor work: no style, layout or paint per frame.
   return (
-    <Surface as="span" material="well" className="xl-vu" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={1} aria-valuenow={+value.toFixed(2)}>
-      {Array.from({ length: SEG }, (_, i) => {
-        const n = SEG - 1 - i; // top segment first
-        const zone = n >= SEG - 2 ? 'red' : n >= SEG - 5 ? 'amber' : 'green';
-        return <i key={i} data-zone={zone} data-on={n < lit || undefined} />;
-      })}
+    <Surface as="span" material="well" className="xl-vu" role="meter" aria-label={label}>
+      {segs()}
+      <span className="xl-vu-lit" aria-hidden><span>{segs(true)}</span></span>
     </Surface>
   );
 }
 
 type Hue = 1 | 2 | 3 | 4 | 5;
 
+/** A knob's glow: a fixed 0–1, or live: [source, factor], the source being the strip's signal
+ *  (`sig`), its gain reduction (`gr`), or an EQ band's work (`eq0`–`eq2`, with what to use, while
+ *  there's signal, where the engine doesn't read the band). */
+type Glow = number | ['sig' | 'gr', number] | [`eq${0 | 1 | 2}`, number, number];
+
 /** A knob over a numeric range, stepping by `step` per notch; a click resets a centred one. */
 function K({ label, value, min, max, step, text, center, onChange, hue, size = 'md', glow }: {
   label: string; value: number; min: number; max: number; step: number; text: string; center?: boolean; hue?: Hue; onChange(v: number): void;
   /** lg the main controls (gain, comp, EQ gains), md most, sm a band's frequency, xs its Q. */
   size?: 'lg' | 'md' | 'sm' | 'xs';
-  /** How hard this control is working right now, 0–1: a ring and a soft glow (Serum/Massive-style). */
-  glow?: number;
+  /** How hard this control is working right now, 0–1: a ring and a soft glow (Serum/Massive-style).
+   *  A live source is painted by the meters every frame (see useMeterPainter). */
+  glow?: Glow;
 }) {
-  const g = glow === undefined ? undefined : clamp(glow, 0, 1);
+  const src = Array.isArray(glow) ? glow : undefined;
+  const g = glow === undefined || src ? undefined : clamp(glow as number, 0, 1);
   return (
-    <span className="xl-k" data-size={size} data-hue={hue} data-glow={g === undefined ? undefined : true}
+    <span className="xl-k" data-size={size} data-hue={hue} data-glow={glow === undefined ? undefined : true} data-gsrc={src?.[0]} data-gmul={src?.[1]} data-galt={src?.[2]}
       style={g === undefined ? undefined : ({ '--xl-glow': g.toFixed(3) } as React.CSSProperties)}>
       <Knob label={label} value="" tip={`${label} ${text}`} name={`${label} ${text}`} fraction={(value - min) / (max - min)} origin={center ? 'center' : 'min'} hue={hue}
         onstep={(d) => onChange(clamp(Math.round((value + d * step) / step) * step, min, max))}
@@ -84,7 +138,7 @@ function K({ label, value, min, max, step, text, center, onChange, hue, size = '
 const fmtHz = (f: number) => (f >= 1000 ? `${+(f / 1000).toFixed(f >= 10000 ? 1 : 2)} kHz` : `${Math.round(f)} Hz`);
 
 /** A frequency knob: log travel, so every octave is the same turn. */
-function KF({ label, hz, lo, hi, onChange, hue, size = 'sm', glow }: { label: string; hz: number; lo: number; hi: number; onChange(hz: number): void; hue?: Hue; size?: 'md' | 'sm'; glow?: number }) {
+function KF({ label, hz, lo, hi, onChange, hue, size = 'sm', glow }: { label: string; hz: number; lo: number; hi: number; onChange(hz: number): void; hue?: Hue; size?: 'md' | 'sm'; glow?: Glow }) {
   const round = (f: number) => (f >= 1000 ? Math.round(f / 10) * 10 : Math.round(f));
   return (
     <K label={label} value={Math.log2(clamp(hz, lo, hi))} min={Math.log2(lo)} max={Math.log2(hi)} step={1 / 12} hue={hue} size={size} glow={glow} text={fmtHz(hz)}
@@ -299,7 +353,7 @@ function Inserts({ engine, list, rows, onReturn, hue, onChange }: { engine: MixE
 interface BusOf { g: GroupState; index: number; onName(name: string): void; onFold(): void }
 
 /** How a strip is taken hold of (see ConsoleView): pointer handlers and whether it's being moved. */
-interface StripHand { onHandle(e: React.PointerEvent): void; onBody(e: React.PointerEvent): void; onMenu(e: React.MouseEvent): void; moving: boolean }
+interface StripHand { onHandle(e: React.PointerEvent): void; onBody(e: React.PointerEvent): void; onMenu(e: React.MouseEvent): void; onSelect(e: React.MouseEvent): void }
 
 /** The console's own handlers that every strip reaches without being handed them. */
 const Layout = createContext<{ widthDown(e: React.PointerEvent): void } | null>(null);
@@ -316,36 +370,52 @@ function WidthGrip() {
  * (IN; DYN and EQ, each under a header with its IN key; SEND), then pan; under the split mute and
  * solo, a fader with its meter, and the scribble strip. Pro Tools' insert slots sit on top.
  */
-function Strip({ engine, c, x, rows, returns, level, gr, eq, set, bus, selected, onSelect, pair, hand }: {
-  engine: MixEngine; c: number; x: StripState; rows: number; returns: ReturnState[]; level: number; gr: number; set(p: Partial<StripState>): void;
-  /** How hard each EQ band is working (LF, MF, HF), from the engine; absent, it's judged from the gain and the level. */
-  eq?: [number, number, number];
-  bus?: BusOf; selected?: boolean; onSelect?(e: React.MouseEvent): void;
-  /** A linked stereo pair: its R channel, R's meter, R's name, and how to name both at once. */
-  pair?: StereoPair;
-  /** Taking hold of it: the name plate moves it, the strip's body selects (and sweeps). */
+function StripView({ c, group, rows, selected, moving, pairR, hand }: {
+  /** The channel (a pair's L), or -1 for a group's bus. */
+  c: number;
+  /** The group whose bus this strip is. */
+  group?: number;
+  rows: number; selected?: boolean; moving?: boolean;
+  /** A linked stereo pair's R channel. */
+  pairR?: number;
+  /** Taking hold of it: the name plate moves it, the strip's body selects (and sweeps). Stable, so
+   *  the strip re-renders only for its own track, the layout, or how it's shown. */
   hand?: StripHand;
 }) {
+  // Each strip holds its own track on the desk: a fader move re-renders this strip and no other.
+  const id: TrackId = group === undefined ? `ch${c}` : `grp${group}`;
+  const t = useTrack(id);
+  const [, desk] = useConsole();
+  const engine = desk.engine!, returns = engine.returns;
+  const g = group === undefined ? undefined : (t.x as GroupState);
+  const x = g ? g.bus : (t.x as StripState);
+  const set = (p: Partial<StripState>) => (g ? desk.setGroup(group!, { bus: p }) : desk.setStrip(c, p));
+  const bus: BusOf | undefined = g && { g, index: group!, onName: (name) => desk.setGroup(group!, { name }), onFold: () => desk.setGroup(group!, { folded: !g.folded }) };
+  const pair: StereoPair | undefined = pairR === undefined ? undefined : {
+    r: pairR, name: engine.strips[pairR].name,
+    // A pair's name is its two channels' names: "Keys" names them "Keys L" and "Keys R".
+    rename: (v) => { const n = v.trim(); desk.setStrip(c, { name: n ? `${n} L` : '' }); desk.setStrip(pairR, { name: n ? `${n} R` : '' }); },
+  };
+  const onSelect = hand?.onSelect;
   const nums = pair ? `${c + 1}${pair.r === c + 1 ? '–' : '+'}${pair.r + 1}` : `${c + 1}`;
   const who = bus ? `${bus.g.name || 'Group'} bus` : `channel ${nums}`;
   const eqOn = x.eqOn ?? true, compOn = x.compOn ?? true;
   const pressed = useRef(false);
   // The knobs' glow: each band by how far it moves the level, the comp by its gain reduction,
   // the gain and sends by the signal through them.
-  const live = level > 0.02 ? 1 : 0;
-  const band = (i: 0 | 1 | 2, gain: number) => (!eqOn ? 0 : eq ? eq[i] : (Math.abs(gain) / 12) * live);
-  const [gLf, gMf, gHf] = [band(0, x.low), band(1, x.mid), band(2, x.high)];
+  // (An EQ band goes by the engine's reading of it where there is one, else by its gain while there's signal.)
+  const band = (i: 0 | 1 | 2, gain: number, f = 1): Glow => (!eqOn ? 0 : [`eq${i}`, f, (Math.abs(gain) / 12) * f]);
   return (
     <Surface layer="raised" border className={bus ? 'xl-strip xl-strip-group' : 'xl-strip'} data-muted={x.mute || undefined} data-hue={bus?.g.hue}
       data-selected={selected || undefined} data-stereo={pair ? true : undefined} data-ch={bus ? undefined : c} data-gbus={bus ? bus.index : undefined}
-      data-moving={hand?.moving || undefined} onPointerDown={hand?.onBody} onContextMenu={hand?.onMenu}>
+      data-moving={moving || undefined} onPointerDown={hand?.onBody} onContextMenu={hand?.onMenu}>
       <WidthGrip />
       <Inserts engine={engine} list={x.inserts} rows={rows} onReturn={false} hue={2} onChange={(inserts) => set({ inserts })} />
       <div className="xl-knobs">
         <Band name="IN">
           <span className="xl-col">
-            <K label="Gain" value={x.trim} min={-24} max={24} step={0.5} center hue={5} size="lg" glow={level * 0.8} text={`${signed(x.trim)} dB`} onChange={(v) => set({ trim: v })} />
-            <i className="xl-led" data-on={level > 0.02 || undefined} data-hot={level > 0.97 || undefined} title="Signal" />
+            <K label="Gain" value={x.trim} min={-24} max={24} step={0.5} center hue={5} size="lg" glow={['sig', 0.8]} text={`${signed(x.trim)} dB`} onChange={(v) => set({ trim: v })} />
+            <i className="xl-led" title="Signal" />
           </span>
           <span className="xl-col xl-keys">
             <Key label="LO CUT" on={!!x.locut} onToggle={(on) => set({ locut: on })} tip="Low cut, 80 Hz" />
@@ -354,29 +424,29 @@ function Strip({ engine, c, x, rows, returns, level, gr, eq, set, bus, selected,
         </Band>
         <SecHead name="Dyn" on={compOn} onToggle={(on) => set({ compOn: on })} tip={`Compressor in (${who})`} />
         <Band className="xl-band-dyn" off={!compOn}>
-          <GR db={compOn ? gr : 0} />
-          <K label="Comp" value={x.comp} min={0} max={100} step={2} hue={3} size="lg" glow={compOn ? gr / 12 : 0} text={x.comp ? `${x.comp}${compOn ? '' : ' (out)'}` : 'off'} onChange={(v) => set({ comp: v })} />
+          <GR db={0} />
+          <K label="Comp" value={x.comp} min={0} max={100} step={2} hue={3} size="lg" glow={compOn ? ['gr', 1 / 12] : 0} text={x.comp ? `${x.comp}${compOn ? '' : ' (out)'}` : 'off'} onChange={(v) => set({ comp: v })} />
         </Band>
         <SecHead name="EQ" on={eqOn} onToggle={(on) => set({ eqOn: on })} tip={`EQ in (${who})`} />
         <Band name="HF" className="xl-eqband" off={!eqOn}>
-          <K label="Gain" value={x.high} min={-18} max={18} step={0.5} center hue={1} size="lg" glow={gHf} text={db(x.high)} onChange={(v) => set({ high: v })} />
-          <KF label="kHz" hz={x.hfFreq ?? 8000} lo={1500} hi={18000} hue={1} glow={gHf * 0.6} onChange={(v) => set({ hfFreq: v })} />
+          <K label="Gain" value={x.high} min={-18} max={18} step={0.5} center hue={1} size="lg" glow={band(2, x.high)} text={db(x.high)} onChange={(v) => set({ high: v })} />
+          <KF label="kHz" hz={x.hfFreq ?? 8000} lo={1500} hi={18000} hue={1} glow={band(2, x.high, 0.6)} onChange={(v) => set({ hfFreq: v })} />
         </Band>
         <Band name="MF" className="xl-eqband" off={!eqOn}>
-          <K label="Gain" value={x.mid} min={-18} max={18} step={0.5} center hue={1} size="lg" glow={gMf} text={db(x.mid)} onChange={(v) => set({ mid: v })} />
+          <K label="Gain" value={x.mid} min={-18} max={18} step={0.5} center hue={1} size="lg" glow={band(1, x.mid)} text={db(x.mid)} onChange={(v) => set({ mid: v })} />
           <span className="xl-col">
-            <KF label="kHz" hz={x.mfFreq ?? 1200} lo={200} hi={8000} hue={1} glow={gMf * 0.6} onChange={(v) => set({ mfFreq: v })} />
+            <KF label="kHz" hz={x.mfFreq ?? 1200} lo={200} hi={8000} hue={1} glow={band(1, x.mid, 0.6)} onChange={(v) => set({ mfFreq: v })} />
             <K label="Q" value={x.mfQ ?? 0.7} min={0.3} max={4} step={0.1} hue={1} size="xs" text={`${(x.mfQ ?? 0.7).toFixed(1)}`} onChange={(v) => set({ mfQ: v })} />
           </span>
         </Band>
         <Band name="LF" className="xl-eqband" off={!eqOn}>
-          <K label="Gain" value={x.low} min={-18} max={18} step={0.5} center hue={1} size="lg" glow={gLf} text={db(x.low)} onChange={(v) => set({ low: v })} />
-          <KF label="Hz" hz={x.lfFreq ?? 100} lo={30} hi={450} hue={1} glow={gLf * 0.6} onChange={(v) => set({ lfFreq: v })} />
+          <K label="Gain" value={x.low} min={-18} max={18} step={0.5} center hue={1} size="lg" glow={band(0, x.low)} text={db(x.low)} onChange={(v) => set({ low: v })} />
+          <KF label="Hz" hz={x.lfFreq ?? 100} lo={30} hi={450} hue={1} glow={band(0, x.low, 0.6)} onChange={(v) => set({ lfFreq: v })} />
         </Band>
         {returns.length > 0 && (
           <Band name="SEND" className="xl-sends">
             {returns.map((r, i) => (
-              <K key={i} label={(r.name || letter(i)).slice(0, 3)} value={x.sends[i] ?? 0} min={0} max={100} step={2} hue={hueOf(i)} size="md" glow={level * ((x.sends[i] ?? 0) / 100)} text={`→ ${r.name || `Return ${letter(i)}`} ${x.sends[i] ?? 0}`}
+              <K key={i} label={(r.name || letter(i)).slice(0, 3)} value={x.sends[i] ?? 0} min={0} max={100} step={2} hue={hueOf(i)} size="md" glow={['sig', (x.sends[i] ?? 0) / 100]} text={`→ ${r.name || `Return ${letter(i)}`} ${x.sends[i] ?? 0}`}
                 onChange={(v) => { const sends = x.sends.slice(); sends[i] = v; set({ sends }); }} />
             ))}
           </Band>
@@ -395,9 +465,9 @@ function Strip({ engine, c, x, rows, returns, level, gr, eq, set, bus, selected,
           </div>
         </div>
         <div className="xl-strip-fader">
-          <Fader name={`${bus ? who : x.name || `Channel ${c + 1}`} level`} value={faderDb(x.fader)} level={x.fader} meter={level} kind={bus ? 'group' : 'part'} fillHeight onlevel={(v) => set({ fader: v })} />
-          <VU value={level} label={pair ? `Channel ${c + 1} (L) level` : `${who} level`} />
-          {pair && <VU value={pair.level} label={`Channel ${pair.r + 1} (R) level`} />}
+          <Fader name={`${bus ? who : x.name || `Channel ${c + 1}`} level`} value={faderDb(x.fader)} level={x.fader} meter={0} kind={bus ? 'group' : 'part'} fillHeight onlevel={(v) => set({ fader: v })} />
+          <VU label={pair ? `Channel ${c + 1} (L) level` : `${who} level`} />
+          {pair && <VU label={`Channel ${pair.r + 1} (R) level`} />}
         </div>
         {bus ? (
           <Surface as="label" material="screen" className="xl-scribble" title="Name this group">
@@ -426,10 +496,15 @@ function Strip({ engine, c, x, rows, returns, level, gr, eq, set, bus, selected,
   );
 }
 
+// Memoised: each re-renders for its own track (useTrack), the layout, or how it's shown, never for a neighbour.
+const Strip = memo(StripView);
+const Return = memo(ReturnView);
+const Master = memo(MasterView);
+
 // ---------------------------------------------------------------- stereo pairs
 
 /** A pair linked in the Channels view, as its L strip sees it. */
-interface StereoPair { r: number; level: number; name: string; rename(name: string): void }
+interface StereoPair { r: number; name: string; rename(name: string): void }
 
 /** A stereo pair's balance (in place of pan: the far side fades) and its width. */
 function StereoKnobs({ x, set }: { x: StripState; set(p: Partial<StripState>): void }) {
@@ -455,9 +530,11 @@ function consoleStrips(live: number[], links: [number, number][]): { c: number; 
 
 /** A return track: its inserts, a display naming its effect, the effect's own controls, its
  *  shelves and balance filling the height an input's knobs take; then mute and a fader. */
-function Return({ engine, r, x, rows, level, count, set, onRemove }: {
-  engine: MixEngine; r: number; x: ReturnState; rows: number; level: number; count: number; set(p: Partial<ReturnState>): void; onRemove(): void;
-}) {
+function ReturnView({ r, rows }: { r: number; rows: number }) {
+  const { x, set } = useTrack(`ret${r}`);
+  const [, desk] = useConsole();
+  const engine = desk.engine!, count = engine.returns.length;
+  const onRemove = () => { engine.removeReturn(r); desk.touch('layout'); };
   const hue = hueOf(r);
   const fx = x.inserts.find((i) => i.kind === 'builtin' && !i.bypass);
   const first = fx ?? x.inserts.find((i) => !i.bypass);
@@ -487,8 +564,8 @@ function Return({ engine, r, x, rows, level, count, set, onRemove }: {
           </div>
         </div>
         <div className="xl-strip-fader">
-          <Fader name={`${name} level`} value={faderDb(x.fader)} level={x.fader} meter={level} kind="group" fillHeight onlevel={(v) => set({ fader: v })} />
-          <VU value={level} label={`${name} level`} />
+          <Fader name={`${name} level`} value={faderDb(x.fader)} level={x.fader} meter={0} kind="group" fillHeight onlevel={(v) => set({ fader: v })} />
+          <VU label={`${name} level`} />
         </div>
         <Surface as="label" material="screen" className="xl-scribble" title="Name this return">
           <Text role="caption">{letter(r)}</Text>
@@ -500,22 +577,18 @@ function Return({ engine, r, x, rows, level, count, set, onRemove }: {
 }
 
 /** An analog VU: a needle over a printed scale, -20 to +3 VU with 0 VU at -18 dBFS RMS. */
-function NeedleVU({ rms, label }: { rms: number; label: string }) {
-  const dbfs = rms > 1e-6 ? 20 * Math.log10(rms) : -80;
-  const vu = clamp(dbfs + 18, -20, 3);
-  // The printed scale follows voltage, so the bottom is squeezed and 0 VU sits far right, as on a real one.
-  const t = (v: number) => clamp((10 ** (v / 20) - 0.1) / (10 ** (3 / 20) - 0.1), 0, 1);
-  const deg = (v: number) => -48 + 96 * t(v);
+function NeedleVU({ label }: { label: string }) {
+  const deg = (v: number) => needleDeg(10 ** ((v - 18) / 20));
   const at = (v: number, r: number) => { const a = (deg(v) * Math.PI) / 180; return [50 + r * Math.sin(a), 58 - r * Math.cos(a)]; };
   return (
-    <Surface material="screen" className="xl-needle" role="meter" aria-label={label} aria-valuenow={+vu.toFixed(1)} aria-valuemin={-20} aria-valuemax={3}>
+    <Surface material="screen" className="xl-needle" role="meter" aria-label={label} aria-valuemin={-20} aria-valuemax={3}>
       <svg viewBox="0 0 100 62" aria-hidden>
         {[-20, -10, -7, -5, -3, -1, 0, 1, 2, 3].map((v) => {
           const [x1, y1] = at(v, 40), [x2, y2] = at(v, v === 0 || v === -20 || v === 3 ? 48 : 45);
           return <line key={v} x1={x1} y1={y1} x2={x2} y2={y2} className={v > 0 ? 'xl-needle-red' : 'xl-needle-tick'} />;
         })}
         <text x="50" y="44" className="xl-needle-vu">VU</text>
-        <line x1="50" y1="58" x2="50" y2="12" className="xl-needle-hand" style={{ transform: `rotate(${deg(vu)}deg)`, transformOrigin: '50px 58px' }} />
+        <line x1="50" y1="58" x2="50" y2="12" className="xl-needle-hand" style={{ transform: `rotate(${needleDeg(0)}deg)`, transformOrigin: '50px 58px' }} />
       </svg>
     </Surface>
   );
@@ -533,14 +606,15 @@ function Section({ name, on, onToggle, children, part }: { name: string; on: boo
 
 /** The master: a mastering chain top to bottom (input and drive, EQ, bus compressor, stereo
  *  image, limiter and output) under the VU pair, then the main fader with both sides metered. */
-function Master({ m, rows, meters, set }: { m: MasterState; rows: number; meters: Meter; set(p: Partial<MasterState>): void }) {
+function MasterView({ rows }: { rows: number }) {
+  const { x: m, set } = useTrack('master');
   const gain = (k: 'trim' | 'low' | 'mid' | 'air' | 'out', label: string, hue?: Hue) =>
     <K label={label} value={m[k]} min={-12} max={12} step={0.5} center hue={hue} size="md" text={db(m[k])} onChange={(v) => set({ [k]: v })} />;
   return (
     <Surface layer="raised" border className="xl-strip xl-strip-master">
       <div className="xl-sec xl-inserts" aria-hidden>{Array.from({ length: rows }, (_, i) => <span key={i} className="xl-slot xl-slot-blank" />)}</div>
       <div className="xl-knobs">
-        <div className="xl-vus"><NeedleVU rms={meters.vu[0]} label="Left VU" /><NeedleVU rms={meters.vu[1]} label="Right VU" /></div>
+        <div className="xl-vus"><NeedleVU label="Left VU" /><NeedleVU label="Right VU" /></div>
         {/* Two columns of sections, so the master is no taller than the strips beside it need. */}
         <div className="xl-mcols">
           <div className="xl-mcol">
@@ -567,12 +641,12 @@ function Master({ m, rows, meters, set }: { m: MasterState; rows: number; meters
               <K label="Atk" value={m.attack} min={0.5} max={100} step={0.5} hue={3} size="md" text={`${m.attack} ms`} onChange={(v) => set({ attack: v })} />
               <K label="Rel" value={m.release} min={50} max={1200} step={10} hue={3} size="md" text={`${m.release} ms`} onChange={(v) => set({ release: v })} />
               <K label="Mkup" value={m.makeup} min={0} max={20} step={0.5} hue={3} size="md" text={`+${m.makeup} dB`} onChange={(v) => set({ makeup: v })} />
-              <span className="xl-gr-wide"><GR db={meters.masterGr} label="GR" /></span>
+              <span className="xl-gr-wide"><GR db={0} label="GR" /></span>
             </Section>
             <Section name="Limit · Out" on={m.limitOn} onToggle={(on) => set({ limitOn: on })}>
               <K label="Ceil" value={m.ceiling} min={-6} max={0} step={0.1} hue={5} size="md" text={`${m.ceiling.toFixed(1)} dBFS`} onChange={(v) => set({ ceiling: +v.toFixed(1) })} />
               {gain('out', 'Out')}
-              <Surface material="screen" className="xl-lufs" role="meter" aria-label="Momentary loudness"><b>{meters.lufs > -69 ? meters.lufs.toFixed(1) : '—'}</b><span>LUFS-M</span></Surface>
+              <Surface material="screen" className="xl-lufs" role="meter" aria-label="Momentary loudness"><b>—</b><span>LUFS-M</span></Surface>
             </Section>
           </div>
         </div>
@@ -580,9 +654,9 @@ function Master({ m, rows, meters, set }: { m: MasterState; rows: number; meters
       <div className="xl-lower">
         <div className="xl-strip-keys" />
         <div className="xl-strip-fader">
-          <Fader name="Main mix level" value={faderDb(m.fader)} level={m.fader} meter={meters.master} kind="master" fillHeight onlevel={(v) => set({ fader: v })} />
-          <VU value={meters.lr[0]} label="Main mix left" />
-          <VU value={meters.lr[1]} label="Main mix right" />
+          <Fader name="Main mix level" value={faderDb(m.fader)} level={m.fader} meter={0} kind="master" fillHeight onlevel={(v) => set({ fader: v })} />
+          <VU label="Main mix left" />
+          <VU label="Main mix right" />
         </div>
         <Surface as="span" material="screen" className="xl-scribble"><Text role="label">Main mix</Text></Surface>
       </div>
@@ -610,14 +684,15 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
   /** The strips' order, as channel numbers (a pair by its L), set by dragging; channels not in it follow in channel order. */
   order?: number[]; onOrder?(order: number[]): void;
 }) {
-  const [, bump] = useState(0);
-  useEffect(() => { engine.onUpdate = () => bump((n) => n + 1); return () => { engine.onUpdate = undefined; }; }, [engine]);
-  const meters = useMeters(engine);
-  const changed = () => { bump((n) => n + 1); onChange(); };
-  const set = (c: number) => (p: Partial<StripState>) => { engine.set(c, p); if ('name' in p) onName(c, p.name ?? ''); changed(); };
-  const setR = (r: number) => (p: Partial<ReturnState>) => { engine.setReturn(r, p); changed(); };
-  const setM = (p: Partial<MasterState>) => { engine.setMaster(p); changed(); };
-  const setG = (g: number) => (p: Parameters<MixEngine['setGroup']>[1]) => { engine.setGroup(g, p); changed(); };
+  const consoleRef = useRef<HTMLDivElement>(null);
+  // The console re-renders for its layout (which strips, groups and returns, in what order) and
+  // its own view state; a track's settings re-render only that track's strip (useTrack).
+  const [, desk] = useConsole((s) => s.layout);
+  desk.onChange = onChange;
+  desk.onName = onName;
+  useMeterPainter(consoleRef);
+  const changed = () => desk.touch('layout');
+  const setG = (g: number) => (p: Parameters<MixEngine['setGroup']>[1]) => desk.setGroup(g, p);
 
   // One more slot than the fullest strip has, so there's always somewhere to add one.
   const used = Math.max(0, ...live.map((c) => engine.strips[c].inserts.length), ...engine.returns.map((r) => r.inserts.length), ...engine.groups.map((g) => g.bus.inserts.length));
@@ -802,32 +877,28 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
     window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
   };
 
-  // A pair's name is its two channels' names: "Keys" names them "Keys L" and "Keys R".
-  const renamePair = (a: number, b: number) => (v: string) => {
-    const t = v.trim(), l = t ? `${t} L` : '', r = t ? `${t} R` : '';
-    engine.set(a, { name: l }); engine.set(b, { name: r }); onName(a, l); onName(b, r); changed();
-  };
   const rows = clamp(used + 1, 1, SLOTS);
-  const strip = (c: number) => {
-    const r = rightOf.get(c);
-    const moving = !!move?.chans.includes(c);
-    return (
-      <Strip key={c} engine={engine} c={c} x={engine.strips[c]} rows={rows} returns={engine.returns} level={meters.strips[c] ?? 0} gr={meters.gr[c] ?? 0} eq={meters.eq[c]} set={set(c)}
-        selected={sel.includes(c)} onSelect={(e) => select(c, e)}
-        hand={{
-          moving,
-          onBody: (e) => sweep(c, e),
-          onMenu: (e) => openMenu(c, e),
-          onHandle: (e) => {
-            // Dragging a selected strip takes the whole selection along.
-            const chans = sel.includes(c) && sel.length > 1 ? flat.filter((x) => sel.includes(x)) : [c];
-            const mods = { shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey };
-            startMove(e, chans, chans.length > 1 ? `${chans.length} channels` : nameOf(c), undefined, () => select(c, mods));
-          },
-        }}
-        pair={r === undefined ? undefined : { r, level: meters.strips[r] ?? 0, name: engine.strips[r].name, rename: renamePair(c, r) }} />
-    );
+  // Each strip's handlers are made once and reach the console's latest state through a ref, so
+  // they never change and a memoised strip isn't re-rendered for them.
+  const L = useRef({ select, sweep, openMenu, onHandle: (_c: number, _e: React.PointerEvent) => {} });
+  L.current = {
+    select, sweep, openMenu,
+    onHandle: (c, e) => {
+      // Dragging a selected strip takes the whole selection along.
+      const chans = sel.includes(c) && sel.length > 1 ? flat.filter((x) => sel.includes(x)) : [c];
+      const mods = { shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey };
+      startMove(e, chans, chans.length > 1 ? `${chans.length} channels` : nameOf(c), undefined, () => select(c, mods));
+    },
   };
+  const hands = useMemo(() => new Map<number, StripHand>(), [engine]);
+  const handOf = (c: number) => {
+    let h = hands.get(c);
+    if (!h) hands.set(c, (h = { onSelect: (e) => L.current.select(c, e), onBody: (e) => L.current.sweep(c, e), onMenu: (e) => L.current.openMenu(c, e), onHandle: (e) => L.current.onHandle(c, e) }));
+    return h;
+  };
+  const strip = (c: number) => (
+    <Strip key={c} c={c} rows={rows} selected={sel.includes(c)} moving={!!move?.chans.includes(c)} pairR={rightOf.get(c)} hand={handOf(c)} />
+  );
 
   // Strips in order; a group stands where its first member would, its bus first, then its members
   // under one coloured bar (or the bus alone when folded), as in Ableton.
@@ -857,9 +928,7 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
             onClick={() => { engine.ungroup(gi); changed(); }}>×</button>
         </div>
         <div className="xl-group-strips">
-          <Strip engine={engine} c={-1} x={g.bus} rows={rows} returns={engine.returns} level={meters.groups[gi] ?? 0} gr={meters.groupGr[gi] ?? 0} eq={meters.groupEq[gi]}
-            set={(p) => setG(gi)({ bus: p })}
-            bus={{ g, index: gi, onName: (name) => setG(gi)({ name }), onFold: () => setG(gi)({ folded: !g.folded }) }} />
+          <Strip c={-1} group={gi} rows={rows} />
           {!g.folded && members.map(strip)}
         </div>
       </div>,
@@ -887,9 +956,17 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
     share.set(Math.abs(h - fill) <= SNAP ? 0 : Math.max(1, Math.round(h / fill * 1000)));
   };
   const [dragging, setDragging] = useState<'split' | 'width' | null>(null);
+  // (Before measure, which reads the layout these sizes make.)
+  // The sizes, in a sheet of their own on just the elements that use them: a drag step restyles the
+  // strips, the knobs and the fader areas (a few ms), not all ~4,000 nodes of the console (~45 ms)
+  // as a variable on the console did.
+  const sizes = useMemo(sizeSheet, []);
+  useLayoutEffect(() => sizes.attach(), [sizes]);
+  useLayoutEffect(() => {
+    sizes.set(`.xl-console :is(.xl-strip, .xl-k .yh-knob) { --xl-track: ${track.value}px; } .xl-console :is(.xl-lower, .xl-split) { --xl-lower: ${lower}px; }`);
+  }, [sizes, track.value, lower]);
   // How tall the faders are when they fill: the view's height less the knobs' own (measured with
   // nothing stretched), never under 150 px; past that the console scrolls.
-  const consoleRef = useRef<HTMLDivElement>(null);
   const measure = () => {
     const el = consoleRef.current, body = bodyRef.current, rack = rackRef.current;
     if (!el || !body || !rack) return;
@@ -900,7 +977,10 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
     setFill((v) => (Math.abs(v - f) > 1 ? f : v));
     setViewH(body.clientHeight);
   };
-  useLayoutEffect(measure);
+  // Measured when what sets the knobs' height changes, never on a meter frame or a fader move, and
+  // not on every step of a width drag or slide (once it settles): it restyles the whole console.
+  const trackSettled = useSettled(track.value, 150);
+  useLayoutEffect(measure, [hide.join(), trackSettled, rows, flat.length, engine.returns.length, engine.groups.length]); // eslint-disable-line react-hooks/exhaustive-deps
   // One observer for the view's size; it calls the latest measure.
   const measureRef = useRef(measure);
   measureRef.current = measure;
@@ -986,8 +1066,7 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
   return (
     <Layout.Provider value={layout}>
     <div ref={consoleRef} className="xl-console" data-grouped={engine.groups.length ? true : undefined} data-dragging={dragging || undefined} data-moving={move ? true : undefined}
-      data-hide={hide.join(' ') || undefined}
-      style={{ '--xl-lower': `${lower}px`, '--xl-track': `${track.value}px` } as React.CSSProperties}>
+      data-hide={hide.join(' ') || undefined}>
       {tools}
       {/* One scroller for the whole console, both ways; the strips never scroll on their own. */}
       <div className="xl-console-body" ref={bodyRef}
@@ -995,11 +1074,10 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
         <div className="xl-rack" ref={rackRef} onPointerDown={(e) => { if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('xl-strips')) setSel([]); }}>
           <div className="xl-strips">{blocks}</div>
           <div className="xl-bus">
-            {engine.returns.map((x, r) => (
-              <Return key={r} engine={engine} r={r} x={x} rows={rows} level={meters.returns[r] ?? 0} count={engine.returns.length} set={setR(r)}
-                onRemove={() => { engine.removeReturn(r); changed(); }} />
+            {engine.returns.map((_, r) => (
+              <Return key={r} r={r} rows={rows} />
             ))}
-            <Master m={engine.masterState} rows={rows} meters={meters} set={setM} />
+            <Master rows={rows} />
           </div>
           <div className="xl-split" role="separator" aria-orientation="horizontal" aria-label="Knobs and faders: drag to resize" tabIndex={0}
             aria-valuenow={lower} aria-valuemin={MIN_FADERS} aria-valuemax={maxLower} onPointerDown={dragSplit}
@@ -1046,6 +1124,31 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
 }
 
 /** A number kept in local storage (per browser / per app), for layout preferences. */
+/** `v`, once it has stopped changing for `ms`. */
+function useSettled<T>(v: T, ms: number) {
+  const [settled, set] = useState(v);
+  useEffect(() => { const id = window.setTimeout(() => set(v), ms); return () => window.clearTimeout(id); }, [v, ms]);
+  return settled;
+}
+
+/** A stylesheet of the console's own, for its sizes: a constructed sheet where there are those (a
+ *  change to it restyles only what its rules match), else a <style> element. */
+function sizeSheet(): { set(css: string): void; attach(): () => void } {
+  try {
+    const sh = new CSSStyleSheet();
+    return {
+      set: (css) => sh.replaceSync(css),
+      attach: () => {
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sh];
+        return () => { document.adoptedStyleSheets = document.adoptedStyleSheets.filter((x) => x !== sh); };
+      },
+    };
+  } catch {
+    const el = document.createElement('style');
+    return { set: (css) => { el.textContent = css; }, attach: () => { document.head.appendChild(el); return () => el.remove(); } };
+  }
+}
+
 export function useStored(key: string, initial: number) {
   const [value, setValue] = useState(() => { try { const v = Number(localStorage.getItem(key)); return Number.isFinite(v) && v > 0 ? v : initial; } catch { return initial; } });
   return { value, set: (v: number) => { setValue(v); try { localStorage.setItem(key, String(v)); } catch { /* not kept */ } } };
