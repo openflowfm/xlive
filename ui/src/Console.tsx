@@ -960,7 +960,18 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
     setViewH(body.clientHeight);
   };
   // PERF-A: measure only when what sets the knobs' height changes, not on every render (a meter tick).
-  useLayoutEffect(measure, [hide.join(), track.value, rows, flat.length, engine.returns.length, engine.groups.length, lower]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Measured when what sets the knobs' height changes, never on a meter frame or a fader move, and
+  // not on every step of a width drag or slide (once it settles): it restyles the whole console.
+  const trackSettled = useSettled(track.value, 150);
+  useLayoutEffect(measure, [hide.join(), trackSettled, rows, flat.length, engine.returns.length, engine.groups.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The sizes, in a sheet of their own on just the elements that use them: a drag step restyles the
+  // strips, the knobs and the fader areas (a few ms), not all ~4,000 nodes of the console (~45 ms)
+  // as a variable on the console did.
+  const sizes = useMemo(sizeSheet, []);
+  useEffect(() => sizes.remove, [sizes]);
+  useLayoutEffect(() => {
+    sizes.set(`.xl-console :is(.xl-strip, .xl-k .yh-knob) { --xl-track: ${track.value}px; } .xl-console :is(.xl-lower, .xl-split) { --xl-lower: ${lower}px; }`);
+  }, [sizes, track.value, lower]);
   // One observer for the view's size; it calls the latest measure.
   const measureRef = useRef(measure);
   measureRef.current = measure;
@@ -1046,8 +1057,7 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
   return (
     <Layout.Provider value={layout}>
     <div ref={consoleRef} className="xl-console" data-grouped={engine.groups.length ? true : undefined} data-dragging={dragging || undefined} data-moving={move ? true : undefined}
-      data-hide={hide.join(' ') || undefined}
-      style={{ '--xl-lower': `${lower}px`, '--xl-track': `${track.value}px` } as React.CSSProperties}>
+      data-hide={hide.join(' ') || undefined}>
       {tools}
       {/* One scroller for the whole console, both ways; the strips never scroll on their own. */}
       <div className="xl-console-body" ref={bodyRef}
@@ -1105,6 +1115,26 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
 }
 
 /** A number kept in local storage (per browser / per app), for layout preferences. */
+/** `v`, once it has stopped changing for `ms`. */
+function useSettled<T>(v: T, ms: number) {
+  const [settled, set] = useState(v);
+  useEffect(() => { const id = window.setTimeout(() => set(v), ms); return () => window.clearTimeout(id); }, [v, ms]);
+  return settled;
+}
+
+/** A stylesheet of the console's own, for its sizes: a constructed sheet where there are those (a
+ *  change to it restyles only what its rules match), else a <style> element. */
+function sizeSheet() {
+  try {
+    const sh = new CSSStyleSheet();
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sh];
+    return { set: (css: string) => sh.replaceSync(css), remove: () => { document.adoptedStyleSheets = document.adoptedStyleSheets.filter((x) => x !== sh); } };
+  } catch {
+    const el = document.head.appendChild(document.createElement('style'));
+    return { set: (css: string) => { el.textContent = css; }, remove: () => el.remove() };
+  }
+}
+
 export function useStored(key: string, initial: number) {
   const [value, setValue] = useState(() => { try { const v = Number(localStorage.getItem(key)); return Number.isFinite(v) && v > 0 ? v : initial; } catch { return initial; } });
   return { value, set: (v: number) => { setValue(v); try { localStorage.setItem(key, String(v)); } catch { /* not kept */ } } };

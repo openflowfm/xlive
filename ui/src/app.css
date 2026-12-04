@@ -398,7 +398,12 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
    printed band lines, each band's name at its right edge; keys are zen LampButtons; the knob area
    and the fader area share the height at a line you can drag (--xl-lower), and every track is
    --xl-track wide. The master is a mastering chain under a VU pair. */
-.xl-console { --xl-track: 80px; --xl-lower: 250px; flex-direction: column; gap: var(--space-1); }
+/* --xl-track and --xl-lower don't inherit: each is set only on the elements that use it (by the
+   console's own sizes sheet, see ConsoleView), so dragging a size restyles those elements and not
+   every node under the console. */
+@property --xl-track { syntax: '<length>'; inherits: false; initial-value: 80px; }
+@property --xl-lower { syntax: '<length>'; inherits: false; initial-value: 250px; }
+.xl-console { flex-direction: column; gap: var(--space-1); }
 .xl-ctools { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 2px; height: var(--xl-control-h-compact); padding: 0 2px; font-size: var(--xl-type-caption); }
 .xl-ctools .lib-button, .xl-ctools .yh-button { --control-h: var(--xl-control-h-compact); font-size: var(--xl-type-caption); padding-inline: var(--xl-control-pad-compact); }
 .xl-ctools-hint { white-space: nowrap; padding-inline: var(--space-1); }
