@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom';
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Button, Checkbox, Fader, InsertSlot, Knob, Popover, SearchField, Surface, Text } from '@satoramoto/zen';
+import { Button, Checkbox, Fader, InsertSlot, Knob, Popover, SearchField, Segmented, Surface, Text } from '@satoramoto/zen';
 import {
   BUILTINS, MAX_RETURNS, SLOTS, builtin, faderDb, letter, pairName, uid,
   type BuiltinId, type GroupState, type InsertState, type MasterState, type MixEngine, type ReturnState, type StripState,
@@ -38,7 +38,7 @@ function useMeterPainter(root: React.RefObject<HTMLElement | null>) {
     const ladder = (el: Element | null, gr: number) => { if (el) el.querySelectorAll('i').forEach((i, k) => flag(i, 'data-on', gr >= STEPS[k])); };
     const strip = (el: Element, sig: number, gr: number, eq: [number, number, number] | undefined, sigR?: number) => {
       put(el.querySelector('.yh-fader__meter'), '--yh-fader-m', sig.toFixed(3));
-      const vus = el.querySelectorAll(':scope .xl-strip-fader > .xl-vu');
+      const vus = el.querySelectorAll(':scope :is(.xl-strip-fader, .xl-rot-level) > .xl-vu');
       vu(vus[0], sig); if (sigR !== undefined) vu(vus[1], sigR);
       const led = el.querySelector('.xl-led'); if (led) { flag(led, 'data-on', sig > 0.02); flag(led, 'data-hot', sig > 0.97); }
       ladder(el.querySelector('.xl-band-dyn:not([data-off]) .xl-gr'), gr);
@@ -66,7 +66,7 @@ function useMeterPainter(root: React.RefObject<HTMLElement | null>) {
       const m = r.querySelector('.xl-strip-master');
       if (m) {
         put(m.querySelector('.yh-fader__meter'), '--yh-fader-m', (l ? scale(l.master) : 0).toFixed(3));
-        const vus = m.querySelectorAll('.xl-strip-fader > .xl-vu');
+        const vus = m.querySelectorAll(':is(.xl-strip-fader, .xl-rot-level) > .xl-vu');
         vu(vus[0], l ? scale(l.lr?.[0] ?? l.master) : 0); vu(vus[1], l ? scale(l.lr?.[1] ?? l.master) : 0);
         m.querySelectorAll('.xl-needle-hand').forEach((h, i) => put(h, 'transform', `rotate(${needleDeg(l?.vu?.[i] ?? 0)}deg)`));
         ladder(m.querySelector('.xl-gr-wide .xl-gr'), l?.masterGr ?? 0);
@@ -386,6 +386,17 @@ interface StripHand { onHandle(e: React.PointerEvent): void; onBody(e: React.Poi
 /** The console's own handlers that every strip reaches without being handed them. */
 const Layout = createContext<{ widthDown(e: React.PointerEvent): void } | null>(null);
 
+/** Rotary mode: a level knob in place of each fader (as on a DJ or rotary mixer), with pan and
+ *  width moved down beside it and the meters kept, so a strip is as tall as its controls and the
+ *  console fits the window with no split to drag. */
+const Rotary = createContext(false);
+
+/** A strip's level as a knob (rotary mode): the fader's 0–127 travel, its dB as the readout, and
+ *  a glow from the signal through it. */
+function LevelKnob({ name, value, onChange }: { name: string; value: number; onChange(v: number): void }) {
+  return <K label="Level" value={value} min={0} max={127} step={1} size="lg" glow={['sig', 0.9]} text={`${faderDb(value)} dB (${name})`} onChange={onChange} />;
+}
+
 /** The line between two EQ bands, as printed on a console: it steps across the strip along the
  *  knobs' stagger, down to the right under a band whose right knob sits low (HF), up to the right
  *  over one whose right knob sits high (LF). */
@@ -495,6 +506,18 @@ function StripView({ c, group, rows, selected, moving, pairR, hand }: {
   // the gain and sends by the signal through them.
   // (An EQ band goes by the engine's reading of it where there is one, else by its gain while there's signal.)
   const band = (i: 0 | 1 | 2, gain: number, f = 1): Glow => (!eqOn ? 0 : [`eq${i}`, f, (Math.abs(gain) / 12) * f]);
+  const rotary = useContext(Rotary);
+  const levelName = `${bus ? who : x.name || `Channel ${c + 1}`} level`;
+  // In rotary mode pan (or balance and width) sit beside the level knob, smaller.
+  const panKnobs = pair ? <StereoKnobs x={x} set={set} size={rotary ? 'xs' : undefined} /> : (
+    <K label={bus ? 'Bal' : 'Pan'} value={x.pan} min={-100} max={100} step={2} center size={rotary ? 'sm' : 'md'} text={x.pan === 0 ? 'C' : x.pan < 0 ? `L${-x.pan}` : `R${x.pan}`} onChange={(v) => set({ pan: v })} />
+  );
+  const meters = (
+    <>
+      <VU label={pair ? `Channel ${c + 1} (L) level` : `${who} level`} />
+      {pair && <VU label={`Channel ${pair.r + 1} (R) level`} />}
+    </>
+  );
   return (
     <Surface layer="raised" border className={bus ? 'xl-strip xl-strip-group' : 'xl-strip'} data-muted={x.mute || undefined} data-hue={bus?.g.hue}
       data-selected={selected || undefined} data-stereo={pair ? true : undefined} data-ch={bus ? undefined : c} data-gbus={bus ? bus.index : undefined}
@@ -526,11 +549,7 @@ function StripView({ c, group, rows, selected, moving, pairR, hand }: {
             ))}
           </Band>
         )}
-        <Band className="xl-band-pan">
-          {pair ? <StereoKnobs x={x} set={set} /> : (
-            <K label={bus ? 'Bal' : 'Pan'} value={x.pan} min={-100} max={100} step={2} center size="md" text={x.pan === 0 ? 'C' : x.pan < 0 ? `L${-x.pan}` : `R${x.pan}`} onChange={(v) => set({ pan: v })} />
-          )}
-        </Band>
+        {!rotary && <Band className="xl-band-pan">{panKnobs}</Band>}
       </div>
       <div className="xl-lower">
         <div className="xl-strip-keys">
@@ -539,11 +558,14 @@ function StripView({ c, group, rows, selected, moving, pairR, hand }: {
             <Key label="SOLO" on={x.solo} hue="green" tip={`Solo ${who}`} onToggle={(on) => set({ solo: on })} />
           </div>
         </div>
-        <div className="xl-strip-fader">
-          <Fader name={`${bus ? who : x.name || `Channel ${c + 1}`} level`} value={faderDb(x.fader)} level={x.fader} meter={0} kind={bus ? 'group' : 'part'} fillHeight onlevel={(v) => set({ fader: v })} />
-          <VU label={pair ? `Channel ${c + 1} (L) level` : `${who} level`} />
-          {pair && <VU label={`Channel ${pair.r + 1} (R) level`} />}
-        </div>
+        {rotary ? (
+          <div className="xl-rot-level"><span className="xl-rot-pan">{panKnobs}</span><LevelKnob name={levelName} value={x.fader} onChange={(v) => set({ fader: v })} />{meters}</div>
+        ) : (
+          <div className="xl-strip-fader">
+            <Fader name={levelName} value={faderDb(x.fader)} level={x.fader} meter={0} kind={bus ? 'group' : 'part'} fillHeight onlevel={(v) => set({ fader: v })} />
+            {meters}
+          </div>
+        )}
         {bus ? (
           <Surface as="label" material="screen" className="xl-scribble" title="Name this group">
             <button type="button" className="xl-fold" aria-expanded={!bus.g.folded} title={bus.g.folded ? 'Show its channels' : 'Fold to the bus'} onClick={(e) => { e.preventDefault(); bus.onFold(); }}>
@@ -582,12 +604,12 @@ const Master = memo(MasterView);
 interface StereoPair { r: number; name: string; rename(name: string): void }
 
 /** A stereo pair's balance (in place of pan: the far side fades) and its width. */
-function StereoKnobs({ x, set }: { x: StripState; set(p: Partial<StripState>): void }) {
+function StereoKnobs({ x, set, size }: { x: StripState; set(p: Partial<StripState>): void; size?: 'xs' | 'sm' }) {
   const w = x.width ?? 100;
   return (
     <>
-      <K label="Bal" value={x.pan} min={-100} max={100} step={2} center text={x.pan === 0 ? 'C' : x.pan < 0 ? `L${-x.pan}` : `R${x.pan}`} onChange={(v) => set({ pan: v })} />
-      <K label="Width" value={w - 100} min={-100} max={100} step={5} center text={`${w}%`} onChange={(v) => set({ width: v + 100 })} />
+      <K label="Bal" value={x.pan} min={-100} max={100} step={2} center size={size} text={x.pan === 0 ? 'C' : x.pan < 0 ? `L${-x.pan}` : `R${x.pan}`} onChange={(v) => set({ pan: v })} />
+      <K label="Width" value={w - 100} min={-100} max={100} step={5} center size={size} text={`${w}%`} onChange={(v) => set({ width: v + 100 })} />
     </>
   );
 }
@@ -616,6 +638,8 @@ function ReturnView({ r, rows }: { r: number; rows: number }) {
   const name = x.name || `Return ${letter(r)}`;
   const [big, small] = fxReadout(first);
   const bal = x.bal ?? 0;
+  const rotary = useContext(Rotary);
+  const balKnob = <K label="Bal" value={bal} min={-100} max={100} step={2} center size={rotary ? 'sm' : 'md'} text={bal === 0 ? 'C' : bal < 0 ? `L${-bal}` : `R${bal}`} onChange={(v) => set({ bal: v })} />;
   return (
     <Surface layer="raised" border className="xl-strip xl-strip-return" data-muted={x.mute || undefined} data-hue={hue}>
       <WidthGrip />
@@ -627,9 +651,7 @@ function ReturnView({ r, rows }: { r: number; rows: number }) {
           <K label="HF" value={x.hf ?? 0} min={-18} max={18} step={0.5} center hue={1} size="md" text={db(x.hf ?? 0)} onChange={(v) => set({ hf: v })} />
           <K label="LF" value={x.lf ?? 0} min={-18} max={18} step={0.5} center hue={1} size="md" text={db(x.lf ?? 0)} onChange={(v) => set({ lf: v })} />
         </Band>
-        <Band className="xl-band-pan">
-          <K label="Bal" value={bal} min={-100} max={100} step={2} center size="md" text={bal === 0 ? 'C' : bal < 0 ? `L${-bal}` : `R${bal}`} onChange={(v) => set({ bal: v })} />
-        </Band>
+        {!rotary && <Band className="xl-band-pan">{balKnob}</Band>}
       </div>
       <div className="xl-lower">
         <div className="xl-strip-keys">
@@ -638,10 +660,14 @@ function ReturnView({ r, rows }: { r: number; rows: number }) {
             {count > 1 && <Button label="×" size="icon" variant="quiet" name={`Remove ${name}`} tip={`Remove ${name}`} onPress={onRemove} />}
           </div>
         </div>
-        <div className="xl-strip-fader">
-          <Fader name={`${name} level`} value={faderDb(x.fader)} level={x.fader} meter={0} kind="group" fillHeight onlevel={(v) => set({ fader: v })} />
-          <VU label={`${name} level`} />
-        </div>
+        {rotary ? (
+          <div className="xl-rot-level"><span className="xl-rot-pan">{balKnob}</span><LevelKnob name={`${name} level`} value={x.fader} onChange={(v) => set({ fader: v })} /><VU label={`${name} level`} /></div>
+        ) : (
+          <div className="xl-strip-fader">
+            <Fader name={`${name} level`} value={faderDb(x.fader)} level={x.fader} meter={0} kind="group" fillHeight onlevel={(v) => set({ fader: v })} />
+            <VU label={`${name} level`} />
+          </div>
+        )}
         <Surface as="label" material="screen" className="xl-scribble" title="Name this return">
           <Text role="caption">{letter(r)}</Text>
           <input value={x.name} placeholder={`Ret ${letter(r)}`} spellCheck={false} aria-label={`Name for return ${letter(r)}`} onChange={(e) => set({ name: e.target.value })} />
@@ -685,6 +711,7 @@ function MasterView({ rows }: { rows: number }) {
   const { x: m, set } = useTrack('master');
   const gain = (k: 'trim' | 'low' | 'mid' | 'air' | 'out', label: string, hue?: Hue) =>
     <K label={label} value={m[k]} min={-12} max={12} step={0.5} center hue={hue} size="md" text={db(m[k])} onChange={(v) => set({ [k]: v })} />;
+  const rotary = useContext(Rotary);
   return (
     <Surface layer="raised" border className="xl-strip xl-strip-master">
       <div className="xl-sec xl-inserts" aria-hidden>{Array.from({ length: rows }, (_, i) => <span key={i} className="xl-slot xl-slot-blank" />)}</div>
@@ -728,11 +755,15 @@ function MasterView({ rows }: { rows: number }) {
       </div>
       <div className="xl-lower">
         <div className="xl-strip-keys" />
-        <div className="xl-strip-fader">
-          <Fader name="Main mix level" value={faderDb(m.fader)} level={m.fader} meter={0} kind="master" fillHeight onlevel={(v) => set({ fader: v })} />
-          <VU label="Main mix left" />
-          <VU label="Main mix right" />
-        </div>
+        {rotary ? (
+          <div className="xl-rot-level"><VU label="Main mix left" /><LevelKnob name="Main mix level" value={m.fader} onChange={(v) => set({ fader: v })} /><VU label="Main mix right" /></div>
+        ) : (
+          <div className="xl-strip-fader">
+            <Fader name="Main mix level" value={faderDb(m.fader)} level={m.fader} meter={0} kind="master" fillHeight onlevel={(v) => set({ fader: v })} />
+            <VU label="Main mix left" />
+            <VU label="Main mix right" />
+          </div>
+        )}
         <Surface as="span" material="screen" className="xl-scribble"><Text role="label">Main mix</Text></Surface>
       </div>
     </Surface>
@@ -1018,6 +1049,9 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
   const MIN_FADERS = 150, KEEP_KNOBS = 120, SNAP = 12;
   const share = useStored('xlive.console.faderShare', 0);
   const track = useStored('xlive.console.track', DEF_TRACK);
+  // Faders (0) or knobs (1) for the levels; kept per browser like the other layout choices.
+  const mode = useStored('xlive.console.rotary', 0);
+  const rotary = mode.value === 1;
   const [hide, setHide] = useState<Part[]>(() => { try { const v = JSON.parse(localStorage.getItem('xlive.console.hide') ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; } });
   const toggle = (p: Part, on: boolean) => setHide((h) => { const n = on ? h.filter((x) => x !== p) : [...h, p]; try { localStorage.setItem('xlive.console.hide', JSON.stringify(n)); } catch { /* not kept */ } return n; });
   const [fill, setFill] = useState(190);
@@ -1155,10 +1189,11 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
           <Popover anchor={viewAnchor} label="Show on the strips" role="dialog" className="xl-panel xl-view-panel" onDismiss={() => setViewOpen(false)}>
             <Text role="caption" tone="muted">Show on the strips</Text>
             {PARTS.map(([p, label]) => <Checkbox key={p} checked={!hide.includes(p)} onChange={(on) => toggle(p, on)}>{label}</Checkbox>)}
-            <Button label="Faders fill the height" variant="quiet" disabled={share.value <= 0} onPress={() => share.set(0)} tip="Or double-click the line above the faders" />
+            <Button label="Faders fill the height" variant="quiet" disabled={rotary || share.value <= 0} onPress={() => share.set(0)} tip="Or double-click the line above the faders" />
           </Popover>
         )}
       </span>
+      <Segmented label="Level controls" items={['Faders', 'Knobs']} index={rotary ? 1 : 0} onChange={(i) => mode.set(i ? 1 : 0)} />
       <label className="xl-ctools-width" title={`Track width ${track.value} px (or drag any strip's right edge)`}>
         <span aria-hidden>↔</span>
         <input type="range" min={56} max={160} step={2} value={track.value} aria-label="Track width" onChange={(e) => track.set(+e.target.value)} />
@@ -1169,7 +1204,8 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
 
   return (
     <Layout.Provider value={layout}>
-    <div ref={consoleRef} className="xl-console" data-grouped={engine.groups.length ? true : undefined} data-dragging={dragging || undefined} data-moving={move ? true : undefined}
+    <Rotary.Provider value={rotary}>
+    <div ref={consoleRef} className="xl-console" data-mode={rotary ? 'rotary' : undefined} data-grouped={engine.groups.length ? true : undefined} data-dragging={dragging || undefined} data-moving={move ? true : undefined}
       data-hide={hide.join(' ') || undefined}>
       {tools}
       {/* Scrolls sideways only; up and down, the strips' knob areas scroll (together), not the console. */}
@@ -1182,14 +1218,14 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
             ))}
             <Master rows={rows} />
           </div>
-          <div className="xl-split" role="separator" aria-orientation="horizontal" aria-label="Knobs and faders: drag to resize" tabIndex={0}
+          {!rotary && <div className="xl-split" role="separator" aria-orientation="horizontal" aria-label="Knobs and faders: drag to resize" tabIndex={0}
             aria-valuenow={lower} aria-valuemin={MIN_FADERS} aria-valuemax={maxLower} onPointerDown={dragSplit}
             onKeyDown={(e) => {
               if (e.key === 'ArrowUp') { e.preventDefault(); setLower(lower + 10); }
               if (e.key === 'ArrowDown') { e.preventDefault(); setLower(lower - 10); }
               if (e.key === 'Home' || e.key === 'Enter') { e.preventDefault(); share.set(0); }
             }}
-            onDoubleClick={() => share.set(0)} title="Drag to give the faders or the knobs more room (double-click: faders fill the height)" />
+            onDoubleClick={() => share.set(0)} title="Drag to give the faders or the knobs more room (double-click: faders fill the height)" />}
           {move && move.line !== null && <i className="xl-drop-line" style={{ left: move.line }} />}
         </div>
       </div>
@@ -1222,6 +1258,7 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
         </Popover>
       )}
     </div>
+    </Rotary.Provider>
     </Layout.Provider>
   );
 }
