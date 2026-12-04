@@ -1028,13 +1028,42 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
     const up = () => { setDragging(null); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); };
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
   };
-  // The view's foot stays put: while the line is dragged, and when the strips change size with the
-  // console scrolled to its bottom, it stays there, so the faders and names never slide out of view.
-  const atBottom = useRef(true);
-  useLayoutEffect(() => {
-    const body = bodyRef.current;
-    if (body && (dragging === 'split' || atBottom.current)) body.scrollTop = body.scrollHeight;
-  }, [dragging, lower, track.value, hide.join()]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The console itself never scrolls up and down: the faders and names stay where they are, and
+  // the knob area above them scrolls instead. Every strip's knob area is its own scroller, kept at
+  // the same position as the one being scrolled, so the strips move together.
+  // Whichever knob area the person scrolls leads and the others follow it. A follower's own scroll
+  // event (at the place it was moved to, or its end if it is shorter) doesn't lead back, and neither
+  // does a shorter one stopping at its end when the window gets smaller.
+  useEffect(() => {
+    const rack = rackRef.current; if (!rack) return;
+    const placed = new WeakMap<Element, number>();
+    let touched = 0, lead: Element | null = null;
+    // The knob area the person is scrolling: under the pointer (the split line sits over the strips),
+    // or the one holding what was touched or focused.
+    const input = (e: Event) => {
+      const p = e as PointerEvent;
+      lead = (e.target as Element).closest?.('.xl-knobs')
+        ?? (p.clientX !== undefined ? document.elementsFromPoint(p.clientX, p.clientY).find((el) => el.classList.contains('xl-knobs')) ?? null : null);
+      touched = performance.now();
+    };
+    const kinds = ['wheel', 'pointerdown', 'touchstart', 'focusin'] as const;
+    for (const k of kinds) rack.addEventListener(k, input, { capture: true, passive: true });
+    const onScroll = (e: Event) => {
+      const t = e.target as HTMLElement;
+      if (!t.classList?.contains('xl-knobs') || placed.get(t) === t.scrollTop) return;
+      // Not the one being scrolled, and stopped at its end: a shorter area as the window shrank.
+      const atEnd = t.scrollTop >= t.scrollHeight - t.clientHeight - 1;
+      if ((t !== lead || performance.now() - touched > 1000) && atEnd) { placed.set(t, t.scrollTop); return; }
+      placed.set(t, t.scrollTop);
+      for (const k of rack.querySelectorAll<HTMLElement>('.xl-knobs')) {
+        if (k === t || k.scrollTop === t.scrollTop) continue;
+        k.scrollTop = t.scrollTop;
+        placed.set(k, k.scrollTop);
+      }
+    };
+    rack.addEventListener('scroll', onScroll, true);
+    return () => { for (const k of kinds) rack.removeEventListener(k, input, true); rack.removeEventListener('scroll', onScroll, true); };
+  }, []);
   const widthDown = (e: React.PointerEvent) => {
     const rack = rackRef.current; if (!rack || e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
@@ -1092,9 +1121,8 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
     <div ref={consoleRef} className="xl-console" data-grouped={engine.groups.length ? true : undefined} data-dragging={dragging || undefined} data-moving={move ? true : undefined}
       data-hide={hide.join(' ') || undefined}>
       {tools}
-      {/* One scroller for the whole console, both ways; the strips never scroll on their own. */}
-      <div className="xl-console-body" ref={bodyRef}
-        onScroll={(e) => { const b = e.currentTarget; atBottom.current = b.scrollTop + b.clientHeight >= b.scrollHeight - 2; }}>
+      {/* Scrolls sideways only; up and down, the strips' knob areas scroll (together), not the console. */}
+      <div className="xl-console-body" ref={bodyRef}>
         <div className="xl-rack" ref={rackRef} onPointerDown={(e) => { if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('xl-strips')) setSel([]); }}>
           <div className="xl-strips">{blocks}</div>
           <div className="xl-bus">
