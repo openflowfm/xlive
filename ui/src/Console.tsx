@@ -867,14 +867,25 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
   }
 
   // Layout. The faders fill the height the knobs leave, until the line between them is dragged;
-  // double-click it to go back to filling. Tracks are as wide as the slider or a dragged strip edge says.
+  // double-click it to go back to filling. A dragged line is kept as a share of that filling height
+  // (in thousandths), so the faders grow and shrink with the window instead of keeping a fixed size.
+  // Tracks are as wide as the slider or a dragged strip edge says.
   const DEF_TRACK = 80;
-  const lowerSet = useStored('xlive.console.faders', 0);
+  const MIN_FADERS = 150, KEEP_KNOBS = 120, SNAP = 12;
+  const share = useStored('xlive.console.faderShare', 0);
   const track = useStored('xlive.console.track', DEF_TRACK);
   const [hide, setHide] = useState<Part[]>(() => { try { const v = JSON.parse(localStorage.getItem('xlive.console.hide') ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; } });
   const toggle = (p: Part, on: boolean) => setHide((h) => { const n = on ? h.filter((x) => x !== p) : [...h, p]; try { localStorage.setItem('xlive.console.hide', JSON.stringify(n)); } catch { /* not kept */ } return n; });
   const [fill, setFill] = useState(190);
-  const lower = lowerSet.value > 0 ? lowerSet.value : fill;
+  const [viewH, setViewH] = useState(0);
+  // The faders may grow past filling, but some of the knobs always stay in view above them.
+  const maxLower = Math.max(fill, viewH - KEEP_KNOBS);
+  const lower = share.value > 0 ? clamp(Math.round(fill * share.value / 1000), MIN_FADERS, maxLower) : fill;
+  // A height in px becomes a share of the filling height; near enough to filling, it fills.
+  const setLower = (px: number) => {
+    const h = clamp(Math.round(px), MIN_FADERS, maxLower);
+    share.set(Math.abs(h - fill) <= SNAP ? 0 : Math.max(1, Math.round(h / fill * 1000)));
+  };
   const [dragging, setDragging] = useState<'split' | 'width' | null>(null);
   // How tall the faders are when they fill: the view's height less the knobs' own (measured with
   // nothing stretched), never under 150 px; past that the console scrolls.
@@ -885,16 +896,20 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
     el.classList.add('xl-measure');
     const knobs = rack.offsetHeight - lower;
     el.classList.remove('xl-measure');
-    const f = Math.max(150, Math.floor(body.clientHeight - knobs));
+    const f = Math.max(MIN_FADERS, Math.floor(body.clientHeight - knobs));
     setFill((v) => (Math.abs(v - f) > 1 ? f : v));
+    setViewH(body.clientHeight);
   };
   useLayoutEffect(measure);
+  // One observer for the view's size; it calls the latest measure.
+  const measureRef = useRef(measure);
+  measureRef.current = measure;
   useEffect(() => {
     const body = bodyRef.current; if (!body) return;
-    const ro = new ResizeObserver(() => measure());
+    const ro = new ResizeObserver(() => measureRef.current());
     ro.observe(body);
     return () => ro.disconnect();
-  });
+  }, []);
   const dragSplit = (e: React.PointerEvent) => {
     const body = bodyRef.current; if (!body || e.button !== 0) return;
     e.preventDefault();
@@ -904,10 +919,10 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
     const pad = 4;
     const move = (ev: PointerEvent) => {
       const r = body.getBoundingClientRect(), bottom = r.top + body.clientHeight - pad;
-      lowerSet.set(clamp(Math.round(bottom - ev.clientY), 150, Math.max(160, body.clientHeight - 48)));
+      setLower(bottom - ev.clientY);
     };
-    const up = () => { setDragging(null); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
-    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+    const up = () => { setDragging(null); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
   };
   // The view's foot stays put: while the line is dragged, and when the strips change size with the
   // console scrolled to its bottom, it stays there, so the faders and names never slide out of view.
@@ -956,7 +971,7 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
           <Popover anchor={viewAnchor} label="Show on the strips" role="dialog" className="xl-panel xl-view-panel" onDismiss={() => setViewOpen(false)}>
             <Text role="caption" tone="muted">Show on the strips</Text>
             {PARTS.map(([p, label]) => <Checkbox key={p} checked={!hide.includes(p)} onChange={(on) => toggle(p, on)}>{label}</Checkbox>)}
-            <Button label="Faders fill the height" variant="quiet" disabled={lowerSet.value <= 0} onPress={() => lowerSet.set(0)} tip="Or double-click the line above the faders" />
+            <Button label="Faders fill the height" variant="quiet" disabled={share.value <= 0} onPress={() => share.set(0)} tip="Or double-click the line above the faders" />
           </Popover>
         )}
       </span>
@@ -987,9 +1002,13 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
             <Master m={engine.masterState} rows={rows} meters={meters} set={setM} />
           </div>
           <div className="xl-split" role="separator" aria-orientation="horizontal" aria-label="Knobs and faders: drag to resize" tabIndex={0}
-            aria-valuenow={lower} aria-valuemin={150} onPointerDown={dragSplit}
-            onKeyDown={(e) => { if (e.key === 'ArrowUp') lowerSet.set(lower + 10); if (e.key === 'ArrowDown') lowerSet.set(Math.max(150, lower - 10)); }}
-            onDoubleClick={() => lowerSet.set(0)} title="Drag to give the faders or the knobs more room (double-click: faders fill the height)" />
+            aria-valuenow={lower} aria-valuemin={MIN_FADERS} aria-valuemax={maxLower} onPointerDown={dragSplit}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowUp') { e.preventDefault(); setLower(lower + 10); }
+              if (e.key === 'ArrowDown') { e.preventDefault(); setLower(lower - 10); }
+              if (e.key === 'Home' || e.key === 'Enter') { e.preventDefault(); share.set(0); }
+            }}
+            onDoubleClick={() => share.set(0)} title="Drag to give the faders or the knobs more room (double-click: faders fill the height)" />
           {move && move.line !== null && <i className="xl-drop-line" style={{ left: move.line }} />}
         </div>
       </div>
