@@ -625,3 +625,18 @@ html[data-resizing="col"], html[data-resizing="col"] * { cursor: col-resize !imp
 .xl-wave, .xl-ov { container-type: inline-size; }
 /* The fader's meter (zen draws it by height, a layout per reading): by scale instead. */
 .xl-console .yh-fader__meter::after { height: 100%; transform: scaleY(var(--yh-fader-m, 0)); transform-origin: bottom; will-change: transform; }
+
+/* ── Rotary mode (the console's Faders | Knobs switch): a level knob in place of each fader, as on
+   a DJ or rotary mixer. Pan and width move down beside it, the meters stay, and the lower part is
+   only as tall as its controls, so there is no split to drag: the knob bands share whatever height
+   the window gives, and the console scrolls only when the window is shorter than the strips. */
+.xl-console[data-mode="rotary"] .xl-lower { height: auto; gap: 0; padding-top: 0; }
+.xl-console[data-mode="rotary"] .xl-lower::before { display: none; }
+.xl-console[data-mode="rotary"] .xl-lower > .xl-band-pan { border-top: 0; padding: 4px 2px 3px; }
+.xl-console[data-mode="rotary"] .xl-lower > .xl-band-pan::before { display: none; }
+.xl-console[data-mode="rotary"] .xl-strip-keys { padding-bottom: 2px; }
+.xl-rot-level { display: flex; justify-content: center; align-items: stretch; gap: 3px; padding: 2px 0 3px; }
+.xl-rot-level > .xl-k { align-self: center; }
+.xl-rot-level > .xl-vu { min-height: 58px; }
+.xl-strip[data-muted] .xl-rot-level > .xl-k { opacity: .45; }
+.xl-strip-master .xl-rot-level { gap: 8px; }
