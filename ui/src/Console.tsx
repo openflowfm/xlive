@@ -376,7 +376,7 @@ function Strip({ engine, c, x, rows, returns, level, gr, eq, set, bus, selected,
         {returns.length > 0 && (
           <Band name="SEND" className="xl-sends">
             {returns.map((r, i) => (
-              <K key={i} label={(r.name || letter(i)).slice(0, 4)} value={x.sends[i] ?? 0} min={0} max={100} step={2} hue={hueOf(i)} size="md" glow={level * ((x.sends[i] ?? 0) / 100)} text={`→ ${r.name || `Return ${letter(i)}`} ${x.sends[i] ?? 0}`}
+              <K key={i} label={(r.name || letter(i)).slice(0, 3)} value={x.sends[i] ?? 0} min={0} max={100} step={2} hue={hueOf(i)} size="md" glow={level * ((x.sends[i] ?? 0) / 100)} text={`→ ${r.name || `Return ${letter(i)}`} ${x.sends[i] ?? 0}`}
                 onChange={(v) => { const sends = x.sends.slice(); sends[i] = v; set({ sends }); }} />
             ))}
           </Band>

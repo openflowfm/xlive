@@ -434,7 +434,7 @@ function Sidebar({ items, cur, busy, onSelect }: { items: Item[]; cur: Item | nu
                   {[s.name && typeof w === 'object' && w ? w.day : null, typeof w === 'object' && w ? w.time : null].filter(Boolean).join(' · ') || s.id}
                 </Text>
                 <Text role="caption" tone="muted" tabular truncate>
-                  {hms(s.duration)} · {s.channels} ch · {gb(s.inputBytes)}{s.markers.length ? ` · ${s.markers.length} markers` : ''}
+                  {hms(s.duration)} · {s.channels} ch · {gb(s.inputBytes)}{s.markers.length ? ` · ${s.markers.length} mk` : ''}
                 </Text>
                 {s.warnings.length > 0 && <Text role="caption" tone="warning" truncate>{s.warnings.length} warning{s.warnings.length > 1 ? 's' : ''}</Text>}
               </button>
