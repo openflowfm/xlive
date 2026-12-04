@@ -418,12 +418,9 @@ function StripView({ c, group, rows, selected, moving, pairR, hand }: {
   const band = (i: 0 | 1 | 2, gain: number, f = 1): Glow => (!eqOn ? 0 : [`eq${i}`, f, (Math.abs(gain) / 12) * f]);
   const rotary = useContext(Rotary);
   const levelName = `${bus ? who : x.name || `Channel ${c + 1}`} level`;
-  const panBand = (
-    <Band className="xl-band-pan">
-      {pair ? <StereoKnobs x={x} set={set} /> : (
-        <K label={bus ? 'Bal' : 'Pan'} value={x.pan} min={-100} max={100} step={2} center size="md" text={x.pan === 0 ? 'C' : x.pan < 0 ? `L${-x.pan}` : `R${x.pan}`} onChange={(v) => set({ pan: v })} />
-      )}
-    </Band>
+  // In rotary mode pan (or balance and width) sit beside the level knob, smaller.
+  const panKnobs = pair ? <StereoKnobs x={x} set={set} size={rotary ? 'xs' : undefined} /> : (
+    <K label={bus ? 'Bal' : 'Pan'} value={x.pan} min={-100} max={100} step={2} center size={rotary ? 'sm' : 'md'} text={x.pan === 0 ? 'C' : x.pan < 0 ? `L${-x.pan}` : `R${x.pan}`} onChange={(v) => set({ pan: v })} />
   );
   const meters = (
     <>
@@ -477,10 +474,9 @@ function StripView({ c, group, rows, selected, moving, pairR, hand }: {
             ))}
           </Band>
         )}
-        {!rotary && panBand}
+        {!rotary && <Band className="xl-band-pan">{panKnobs}</Band>}
       </div>
       <div className="xl-lower">
-        {rotary && panBand}
         <div className="xl-strip-keys">
           <div className="xl-strip-ms">
             <Key label="MUTE" on={x.mute} tip={`Mute ${who}`} onToggle={(on) => set({ mute: on })} />
@@ -488,7 +484,7 @@ function StripView({ c, group, rows, selected, moving, pairR, hand }: {
           </div>
         </div>
         {rotary ? (
-          <div className="xl-rot-level"><LevelKnob name={levelName} value={x.fader} onChange={(v) => set({ fader: v })} />{meters}</div>
+          <div className="xl-rot-level"><span className="xl-rot-pan">{panKnobs}</span><LevelKnob name={levelName} value={x.fader} onChange={(v) => set({ fader: v })} />{meters}</div>
         ) : (
           <div className="xl-strip-fader">
             <Fader name={levelName} value={faderDb(x.fader)} level={x.fader} meter={0} kind={bus ? 'group' : 'part'} fillHeight onlevel={(v) => set({ fader: v })} />
@@ -533,12 +529,12 @@ const Master = memo(MasterView);
 interface StereoPair { r: number; name: string; rename(name: string): void }
 
 /** A stereo pair's balance (in place of pan: the far side fades) and its width. */
-function StereoKnobs({ x, set }: { x: StripState; set(p: Partial<StripState>): void }) {
+function StereoKnobs({ x, set, size }: { x: StripState; set(p: Partial<StripState>): void; size?: 'xs' | 'sm' }) {
   const w = x.width ?? 100;
   return (
     <>
-      <K label="Bal" value={x.pan} min={-100} max={100} step={2} center text={x.pan === 0 ? 'C' : x.pan < 0 ? `L${-x.pan}` : `R${x.pan}`} onChange={(v) => set({ pan: v })} />
-      <K label="Width" value={w - 100} min={-100} max={100} step={5} center text={`${w}%`} onChange={(v) => set({ width: v + 100 })} />
+      <K label="Bal" value={x.pan} min={-100} max={100} step={2} center size={size} text={x.pan === 0 ? 'C' : x.pan < 0 ? `L${-x.pan}` : `R${x.pan}`} onChange={(v) => set({ pan: v })} />
+      <K label="Width" value={w - 100} min={-100} max={100} step={5} center size={size} text={`${w}%`} onChange={(v) => set({ width: v + 100 })} />
     </>
   );
 }
@@ -568,11 +564,7 @@ function ReturnView({ r, rows }: { r: number; rows: number }) {
   const [big, small] = fxReadout(first);
   const bal = x.bal ?? 0;
   const rotary = useContext(Rotary);
-  const balBand = (
-    <Band className="xl-band-pan">
-      <K label="Bal" value={bal} min={-100} max={100} step={2} center size="md" text={bal === 0 ? 'C' : bal < 0 ? `L${-bal}` : `R${bal}`} onChange={(v) => set({ bal: v })} />
-    </Band>
-  );
+  const balKnob = <K label="Bal" value={bal} min={-100} max={100} step={2} center size={rotary ? 'sm' : 'md'} text={bal === 0 ? 'C' : bal < 0 ? `L${-bal}` : `R${bal}`} onChange={(v) => set({ bal: v })} />;
   return (
     <Surface layer="raised" border className="xl-strip xl-strip-return" data-muted={x.mute || undefined} data-hue={hue}>
       <WidthGrip />
@@ -584,10 +576,9 @@ function ReturnView({ r, rows }: { r: number; rows: number }) {
           <K label="HF" value={x.hf ?? 0} min={-18} max={18} step={0.5} center hue={1} size="md" text={db(x.hf ?? 0)} onChange={(v) => set({ hf: v })} />
           <K label="LF" value={x.lf ?? 0} min={-18} max={18} step={0.5} center hue={1} size="md" text={db(x.lf ?? 0)} onChange={(v) => set({ lf: v })} />
         </Band>
-        {!rotary && balBand}
+        {!rotary && <Band className="xl-band-pan">{balKnob}</Band>}
       </div>
       <div className="xl-lower">
-        {rotary && balBand}
         <div className="xl-strip-keys">
           <div className="xl-strip-ms">
             <Key label="MUTE" on={x.mute} tip={`Mute ${name}`} onToggle={(on) => set({ mute: on })} />
@@ -595,7 +586,7 @@ function ReturnView({ r, rows }: { r: number; rows: number }) {
           </div>
         </div>
         {rotary ? (
-          <div className="xl-rot-level"><LevelKnob name={`${name} level`} value={x.fader} onChange={(v) => set({ fader: v })} /><VU label={`${name} level`} /></div>
+          <div className="xl-rot-level"><span className="xl-rot-pan">{balKnob}</span><LevelKnob name={`${name} level`} value={x.fader} onChange={(v) => set({ fader: v })} /><VU label={`${name} level`} /></div>
         ) : (
           <div className="xl-strip-fader">
             <Fader name={`${name} level`} value={faderDb(x.fader)} level={x.fader} meter={0} kind="group" fillHeight onlevel={(v) => set({ fader: v })} />
