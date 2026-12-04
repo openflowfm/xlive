@@ -30,7 +30,11 @@ function useMeterPainter(root: React.RefObject<HTMLElement | null>) {
   const paint = useMemo(() => {
     const put = (el: Element | null | undefined, k: string, v: string) => { const st = (el as HTMLElement | null)?.style; if (st && st.getPropertyValue(k) !== v) st.setProperty(k, v); };
     const flag = (el: Element, a: string, on: boolean) => { if (el.hasAttribute(a) !== on) { if (on) el.setAttribute(a, ''); else el.removeAttribute(a); } };
-    const vu = (el: Element | undefined, v: number) => { if (!el) return; const segs = el.children, n = segs.length, lit = Math.round(v * n); for (let i = 0; i < n; i++) flag(segs[i], 'data-on', n - 1 - i < lit); };
+    const vu = (el: Element | undefined, v: number) => {
+      const win = el?.lastElementChild; if (!win) return;
+      const off = (1 - Math.round(v * 24) / 24) * 100; // whole segments
+      put(win, 'transform', `translateY(${off}%)`); put(win.firstElementChild, 'transform', `translateY(${-off}%)`);
+    };
     const ladder = (el: Element | null, gr: number) => { if (el) el.querySelectorAll('i').forEach((i, k) => flag(i, 'data-on', gr >= STEPS[k])); };
     const strip = (el: Element, sig: number, gr: number, eq: [number, number, number] | undefined, sigR?: number) => {
       put(el.querySelector('.yh-fader__meter'), '--yh-fader-m', sig.toFixed(3));
@@ -87,13 +91,18 @@ function needleDeg(rms: number) {
 /** A vertical meter beside the fader: segments from -60 to +6 dB, amber near 0, red over. */
 function VU({ label }: { label: string }) {
   const SEG = 24;
+  const segs = (on?: boolean) => Array.from({ length: SEG }, (_, i) => {
+    const n = SEG - 1 - i; // top segment first
+    const zone = n >= SEG - 2 ? 'red' : n >= SEG - 5 ? 'amber' : 'green';
+    return <i key={i} data-zone={zone} data-on={on || undefined} />;
+  });
+  // The unlit ladder, and over it the lit one seen through a window from the bottom up. The meters
+  // slide the window and its contents in opposite directions (two transforms), so the lit segments
+  // stay put and a reading is compositor work: no style, layout or paint per frame.
   return (
     <Surface as="span" material="well" className="xl-vu" role="meter" aria-label={label}>
-      {Array.from({ length: SEG }, (_, i) => {
-        const n = SEG - 1 - i; // top segment first
-        const zone = n >= SEG - 2 ? 'red' : n >= SEG - 5 ? 'amber' : 'green';
-        return <i key={i} data-zone={zone} />;
-      })}
+      {segs()}
+      <span className="xl-vu-lit" aria-hidden><span>{segs(true)}</span></span>
     </Surface>
   );
 }
@@ -947,6 +956,15 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
     share.set(Math.abs(h - fill) <= SNAP ? 0 : Math.max(1, Math.round(h / fill * 1000)));
   };
   const [dragging, setDragging] = useState<'split' | 'width' | null>(null);
+  // (Before measure, which reads the layout these sizes make.)
+  // The sizes, in a sheet of their own on just the elements that use them: a drag step restyles the
+  // strips, the knobs and the fader areas (a few ms), not all ~4,000 nodes of the console (~45 ms)
+  // as a variable on the console did.
+  const sizes = useMemo(sizeSheet, []);
+  useLayoutEffect(() => sizes.attach(), [sizes]);
+  useLayoutEffect(() => {
+    sizes.set(`.xl-console :is(.xl-strip, .xl-k .yh-knob) { --xl-track: ${track.value}px; } .xl-console :is(.xl-lower, .xl-split) { --xl-lower: ${lower}px; }`);
+  }, [sizes, track.value, lower]);
   // How tall the faders are when they fill: the view's height less the knobs' own (measured with
   // nothing stretched), never under 150 px; past that the console scrolls.
   const measure = () => {
@@ -959,19 +977,10 @@ export function ConsoleView({ engine, live, onChange, onName, onStem, hidden, or
     setFill((v) => (Math.abs(v - f) > 1 ? f : v));
     setViewH(body.clientHeight);
   };
-  // PERF-A: measure only when what sets the knobs' height changes, not on every render (a meter tick).
   // Measured when what sets the knobs' height changes, never on a meter frame or a fader move, and
   // not on every step of a width drag or slide (once it settles): it restyles the whole console.
   const trackSettled = useSettled(track.value, 150);
   useLayoutEffect(measure, [hide.join(), trackSettled, rows, flat.length, engine.returns.length, engine.groups.length]); // eslint-disable-line react-hooks/exhaustive-deps
-  // The sizes, in a sheet of their own on just the elements that use them: a drag step restyles the
-  // strips, the knobs and the fader areas (a few ms), not all ~4,000 nodes of the console (~45 ms)
-  // as a variable on the console did.
-  const sizes = useMemo(sizeSheet, []);
-  useEffect(() => sizes.remove, [sizes]);
-  useLayoutEffect(() => {
-    sizes.set(`.xl-console :is(.xl-strip, .xl-k .yh-knob) { --xl-track: ${track.value}px; } .xl-console :is(.xl-lower, .xl-split) { --xl-lower: ${lower}px; }`);
-  }, [sizes, track.value, lower]);
   // One observer for the view's size; it calls the latest measure.
   const measureRef = useRef(measure);
   measureRef.current = measure;
@@ -1124,14 +1133,19 @@ function useSettled<T>(v: T, ms: number) {
 
 /** A stylesheet of the console's own, for its sizes: a constructed sheet where there are those (a
  *  change to it restyles only what its rules match), else a <style> element. */
-function sizeSheet() {
+function sizeSheet(): { set(css: string): void; attach(): () => void } {
   try {
     const sh = new CSSStyleSheet();
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sh];
-    return { set: (css: string) => sh.replaceSync(css), remove: () => { document.adoptedStyleSheets = document.adoptedStyleSheets.filter((x) => x !== sh); } };
+    return {
+      set: (css) => sh.replaceSync(css),
+      attach: () => {
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sh];
+        return () => { document.adoptedStyleSheets = document.adoptedStyleSheets.filter((x) => x !== sh); };
+      },
+    };
   } catch {
-    const el = document.head.appendChild(document.createElement('style'));
-    return { set: (css: string) => { el.textContent = css; }, remove: () => el.remove() };
+    const el = document.createElement('style');
+    return { set: (css) => { el.textContent = css; }, attach: () => { document.head.appendChild(el); return () => el.remove(); } };
   }
 }
 
