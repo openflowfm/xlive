@@ -114,9 +114,15 @@ type Hue = 1 | 2 | 3 | 4 | 5;
  *  there's signal, where the engine doesn't read the band). */
 type Glow = number | ['sig' | 'gr', number] | [`eq${0 | 1 | 2}`, number, number];
 
-/** A knob over a numeric range, stepping by `step` per notch; a click resets a centred one. */
-function K({ label, value, min, max, step, text, center, onChange, hue, size = 'md', glow }: {
+/** A knob over a numeric range, stepping by `step` per notch; a click resets a centred one.
+ *  Its value (`text`, with its unit) shows in a small readout above the dial only while the knob is
+ *  hovered, turned or focused from the keyboard, so a bank of knobs stays quiet at rest. The readout
+ *  is shown by CSS (and a data attribute set straight on the DOM for a drag), so hovering renders
+ *  nothing; only a change of value updates its text, as it does the knob's. */
+function K({ label, value, min, max, step, text, name, center, onChange, hue, size = 'md', glow }: {
   label: string; value: number; min: number; max: number; step: number; text: string; center?: boolean; hue?: Hue; onChange(v: number): void;
+  /** What a screen reader says it is, when the printed label is short for it (a send's return). */
+  name?: string;
   /** lg the main controls (gain, comp, EQ gains), md most, sm a band's frequency, xs its Q. */
   size?: 'lg' | 'md' | 'sm' | 'xs';
   /** How hard this control is working right now, 0–1: a ring and a soft glow (Serum/Massive-style).
@@ -125,14 +131,30 @@ function K({ label, value, min, max, step, text, center, onChange, hue, size = '
 }) {
   const src = Array.isArray(glow) ? glow : undefined;
   const g = glow === undefined || src ? undefined : clamp(glow as number, 0, 1);
+  const spoken = `${name ?? label} ${text}`;
   return (
     <span className="xl-k" data-size={size} data-hue={hue} data-glow={glow === undefined ? undefined : true} data-gsrc={src?.[0]} data-gmul={src?.[1]} data-galt={src?.[2]}
-      style={g === undefined ? undefined : ({ '--xl-glow': g.toFixed(3) } as React.CSSProperties)}>
-      <Knob label={label} value="" tip={`${label} ${text}`} name={`${label} ${text}`} fraction={(value - min) / (max - min)} origin={center ? 'center' : 'min'} hue={hue}
+      style={g === undefined ? undefined : ({ '--xl-glow': g.toFixed(3) } as React.CSSProperties)}
+      onPointerDown={turning}>
+      <Knob label={label} value="" tip={spoken} name={spoken} fraction={(value - min) / (max - min)} origin={center ? 'center' : 'min'} hue={hue}
         onstep={(d) => onChange(clamp(Math.round((value + d * step) / step) * step, min, max))}
         onpress={() => center && onChange(0)} />
+      <Surface as="span" material="screen" className="xl-k-read" aria-hidden>{readout(text)}</Surface>
     </span>
   );
+}
+
+/** A knob's readout as printed: a true minus sign, so −3.5 dB lines up with +3.5 dB. */
+const readout = (text: string) => text.replace(/(^|\s)-(?=\d)/g, '$1\u2212');
+
+/** Marks a knob as being turned for as long as the pointer is down (the drag can leave the knob,
+ *  and :active isn't reliable once the knob captures the pointer), straight on the DOM. */
+function turning(e: React.PointerEvent<HTMLElement>) {
+  const el = e.currentTarget;
+  el.dataset.turning = '';
+  const done = () => { delete el.dataset.turning; removeEventListener('pointerup', done, true); removeEventListener('pointercancel', done, true); };
+  addEventListener('pointerup', done, true);
+  addEventListener('pointercancel', done, true);
 }
 
 const fmtHz = (f: number) => (f >= 1000 ? `${+(f / 1000).toFixed(f >= 10000 ? 1 : 2)} kHz` : `${Math.round(f)} Hz`);
@@ -184,6 +206,8 @@ function Band({ name, children, className, off }: { name?: string; children: Rea
 }
 
 const db = (v: number) => `${signed(v)} dB`;
+/** A send's level: its knob is 0–100 and its gain the square of that (console.ts), so 100 is unity. */
+const sendDb = (v: number) => (v <= 0 ? 'Off' : db(40 * Math.log10(v / 100)));
 
 // ---------------------------------------------------------------- inserts
 
@@ -201,7 +225,7 @@ function BuiltinKnobs({ ins, hue, mix, onParams }: { ins: InsertState; hue: Hue;
         </Band>
         <Band className="xl-band-fx">
           <K label="Pre" value={p.pre ?? 0} min={0} max={200} step={2} hue={hue} size="sm" text={`${p.pre ?? 0} ms`} onChange={set('pre')} />
-          <K label="Damp" value={p.tone ?? 55} min={0} max={100} step={2} hue={hue} size="sm" text={`${p.tone ?? 55}`} onChange={set('tone')} />
+          <K label="Damp" value={p.tone ?? 55} min={0} max={100} step={2} hue={hue} size="sm" text={`${p.tone ?? 55}%`} onChange={set('tone')} />
         </Band>
         <div className="xl-keys-row"><Key label="FREEZE" on={(p.freeze ?? 0) > 0.5} onToggle={flag('freeze')} tip="Freeze: hold the tail, let nothing new in" /></div>
       </>}
@@ -212,7 +236,7 @@ function BuiltinKnobs({ ins, hue, mix, onParams }: { ins: InsertState; hue: Hue;
         </Band>
         <Band className="xl-band-fx">
           <K label="Fdbk" value={p.feedback ?? 30} min={0} max={90} step={2} hue={hue} size="sm" text={`${p.feedback ?? 30}%`} onChange={set('feedback')} />
-          <K label="Tone" value={p.tone ?? 45} min={0} max={100} step={2} hue={hue} size="sm" text={`${p.tone ?? 45}`} onChange={set('tone')} />
+          <K label="Tone" value={p.tone ?? 45} min={0} max={100} step={2} hue={hue} size="sm" text={`${p.tone ?? 45}%`} onChange={set('tone')} />
         </Band>
         <div className="xl-keys-row"><Key label="FREEZE" on={(p.freeze ?? 0) > 0.5} onToggle={flag('freeze')} tip="Freeze: the repeats go round for good" /></div>
       </>}
@@ -414,7 +438,7 @@ function StripView({ c, group, rows, selected, moving, pairR, hand }: {
       <div className="xl-knobs">
         <Band name="IN">
           <span className="xl-col">
-            <K label="Gain" value={x.trim} min={-24} max={24} step={0.5} center hue={5} size="lg" glow={['sig', 0.8]} text={`${signed(x.trim)} dB`} onChange={(v) => set({ trim: v })} />
+            <K label="Gain" value={x.trim} min={-24} max={24} step={0.5} center hue={5} size="lg" glow={['sig', 0.8]} text={db(x.trim)} onChange={(v) => set({ trim: v })} />
             <i className="xl-led" title="Signal" />
           </span>
           <span className="xl-col xl-keys">
@@ -425,7 +449,7 @@ function StripView({ c, group, rows, selected, moving, pairR, hand }: {
         <SecHead name="Dyn" on={compOn} onToggle={(on) => set({ compOn: on })} tip={`Compressor in (${who})`} />
         <Band className="xl-band-dyn" off={!compOn}>
           <GR db={0} />
-          <K label="Comp" value={x.comp} min={0} max={100} step={2} hue={3} size="lg" glow={compOn ? ['gr', 1 / 12] : 0} text={x.comp ? `${x.comp}${compOn ? '' : ' (out)'}` : 'off'} onChange={(v) => set({ comp: v })} />
+          <K label="Comp" value={x.comp} min={0} max={100} step={2} hue={3} size="lg" glow={compOn ? ['gr', 1 / 12] : 0} text={x.comp ? `${x.comp}%${compOn ? '' : ' (out)'}` : 'Off'} onChange={(v) => set({ comp: v })} />
         </Band>
         <SecHead name="EQ" on={eqOn} onToggle={(on) => set({ eqOn: on })} tip={`EQ in (${who})`} />
         <Band name="HF" className="xl-eqband" off={!eqOn}>
@@ -436,7 +460,7 @@ function StripView({ c, group, rows, selected, moving, pairR, hand }: {
           <K label="Gain" value={x.mid} min={-18} max={18} step={0.5} center hue={1} size="lg" glow={band(1, x.mid)} text={db(x.mid)} onChange={(v) => set({ mid: v })} />
           <span className="xl-col">
             <KF label="kHz" hz={x.mfFreq ?? 1200} lo={200} hi={8000} hue={1} glow={band(1, x.mid, 0.6)} onChange={(v) => set({ mfFreq: v })} />
-            <K label="Q" value={x.mfQ ?? 0.7} min={0.3} max={4} step={0.1} hue={1} size="xs" text={`${(x.mfQ ?? 0.7).toFixed(1)}`} onChange={(v) => set({ mfQ: v })} />
+            <K label="Q" value={x.mfQ ?? 0.7} min={0.3} max={4} step={0.1} hue={1} size="xs" text={(x.mfQ ?? 0.7).toFixed(1)} onChange={(v) => set({ mfQ: v })} />
           </span>
         </Band>
         <Band name="LF" className="xl-eqband" off={!eqOn}>
@@ -446,7 +470,7 @@ function StripView({ c, group, rows, selected, moving, pairR, hand }: {
         {returns.length > 0 && (
           <Band name="SEND" className="xl-sends">
             {returns.map((r, i) => (
-              <K key={i} label={(r.name || letter(i)).slice(0, 3)} value={x.sends[i] ?? 0} min={0} max={100} step={2} hue={hueOf(i)} size="md" glow={['sig', (x.sends[i] ?? 0) / 100]} text={`→ ${r.name || `Return ${letter(i)}`} ${x.sends[i] ?? 0}`}
+              <K key={i} label={(r.name || letter(i)).slice(0, 3)} value={x.sends[i] ?? 0} min={0} max={100} step={2} hue={hueOf(i)} size="md" glow={['sig', (x.sends[i] ?? 0) / 100]} name={`Send to ${r.name || `Return ${letter(i)}`}`} text={sendDb(x.sends[i] ?? 0)}
                 onChange={(v) => { const sends = x.sends.slice(); sends[i] = v; set({ sends }); }} />
             ))}
           </Band>
@@ -621,7 +645,7 @@ function MasterView({ rows }: { rows: number }) {
             <Section name="Input · Drive" on={m.inOn} onToggle={(on) => set({ inOn: on })}>
               {gain('trim', 'Trim')}
               <KF label="HPF" hz={m.hpf} lo={20} hi={300} size="md" onChange={(v) => set({ hpf: v })} />
-              <K label="Drive" value={m.drive} min={0} max={100} step={2} hue={4} size="md" text={`${m.drive}`} onChange={(v) => set({ drive: v })} />
+              <K label="Drive" value={m.drive} min={0} max={100} step={2} hue={4} size="md" text={`${m.drive}%`} onChange={(v) => set({ drive: v })} />
             </Section>
             <Section name="Master EQ" part="eq" on={m.eqOn} onToggle={(on) => set({ eqOn: on })}>
               <KF label="Hz" hz={m.lowF} lo={30} hi={300} hue={1} onChange={(v) => set({ lowF: v })} />
@@ -636,11 +660,11 @@ function MasterView({ rows }: { rows: number }) {
           </div>
           <div className="xl-mcol">
             <Section name="Bus comp" part="dyn" on={m.compOn} onToggle={(on) => set({ compOn: on })}>
-              <K label="Thr" value={m.thresh} min={-40} max={0} step={0.5} hue={3} size="md" text={`${m.thresh} dB`} onChange={(v) => set({ thresh: v })} />
+              <K label="Thr" value={m.thresh} min={-40} max={0} step={0.5} hue={3} size="md" text={`${m.thresh.toFixed(1)} dB`} onChange={(v) => set({ thresh: v })} />
               <K label="Ratio" value={m.ratio} min={1} max={10} step={0.5} hue={3} size="md" text={`${m.ratio}:1`} onChange={(v) => set({ ratio: v })} />
               <K label="Atk" value={m.attack} min={0.5} max={100} step={0.5} hue={3} size="md" text={`${m.attack} ms`} onChange={(v) => set({ attack: v })} />
               <K label="Rel" value={m.release} min={50} max={1200} step={10} hue={3} size="md" text={`${m.release} ms`} onChange={(v) => set({ release: v })} />
-              <K label="Mkup" value={m.makeup} min={0} max={20} step={0.5} hue={3} size="md" text={`+${m.makeup} dB`} onChange={(v) => set({ makeup: v })} />
+              <K label="Mkup" value={m.makeup} min={0} max={20} step={0.5} hue={3} size="md" text={db(m.makeup)} onChange={(v) => set({ makeup: v })} />
               <span className="xl-gr-wide"><GR db={0} label="GR" /></span>
             </Section>
             <Section name="Limit · Out" on={m.limitOn} onToggle={(on) => set({ limitOn: on })}>
