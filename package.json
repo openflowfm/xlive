@@ -12,6 +12,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc -p .",
+    "fps": "node scripts/fps.mjs",
     "storybook": "storybook dev -p ${PORT:-6006} --no-open",
     "build-storybook": "storybook build -o storybook-static"
   },
