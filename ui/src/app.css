@@ -101,6 +101,9 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
   overflow: hidden; border-radius: var(--radius-card);
 }
 .xl-page[data-app] .xl-window { max-width: none; border-radius: 0; border: 0; background: transparent; }
+/* On the web page the bars above the window keep to its width, so their edges line up with it. */
+.xl-page:not([data-app]) > .xl-head, .xl-page:not([data-app]) > .xl-sbar { width: 100%; max-width: 1320px; margin-inline: auto; box-sizing: border-box; }
+.xl-page:not([data-app])[data-view="console"] > .xl-head, .xl-page:not([data-app])[data-view="console"] > .xl-sbar { max-width: none; }
 .xl-side { position: relative; min-height: 0; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2); border-right: var(--border-width) solid var(--border); }
 .xl-side > .lib-button, .xl-side > .yh-button { flex: none; }
 .xl-side-open { flex: none; display: flex; }
@@ -141,7 +144,7 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
 }
 .xl-ch { min-height: 0; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius-control); opacity: .5; }
 .xl-ch[data-on] { opacity: 1; }
-.xl-ch-top { display: flex; align-items: center; gap: var(--space-2); min-width: 0; height: var(--xl-control-h-compact); }
+.xl-ch-top { position: relative; display: flex; align-items: center; gap: var(--space-2); min-width: 0; height: var(--xl-control-h-compact); }
 .xl-ch-top [data-hot] { color: var(--danger); }
 .xl-ch-n { min-width: 2ch; }
 .xl-ch-name {
@@ -165,11 +168,15 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
   all: unset; flex: none; box-sizing: border-box; display: grid; place-items: center; cursor: pointer;
   width: var(--xl-control-h-compact); height: var(--xl-control-h-compact); border-radius: var(--radius-input);
   color: var(--text-3); opacity: 0; transition: opacity .12s;
+  /* Out of the row until shown, so the peak readout sits flush with the waveform; when it shows,
+     the row makes room for it. */
+  position: absolute; right: 0; top: 0;
 }
 .xl-ch:hover .xl-ch-act, .xl-ch:focus-within .xl-ch-act, .xl-ch-act:focus-visible, .xl-ch-act[aria-expanded="true"] { opacity: 1; }
+.xl-ch:hover .xl-ch-top:has(.xl-ch-act), .xl-ch:focus-within .xl-ch-top:has(.xl-ch-act) { padding-right: calc(var(--xl-control-h-compact) + var(--space-2)); }
 .xl-ch-act:hover { color: var(--text-1); background: var(--surface-2); }
 .xl-ch-act:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-@media (hover: none) { .xl-ch-act { opacity: 1; } }
+@media (hover: none) { .xl-ch-act { opacity: 1; } .xl-ch-top:has(.xl-ch-act) { padding-right: calc(var(--xl-control-h-compact) + var(--space-2)); } }
 
 /* A small menu: a caption head and rows at the label step (the tile's link menu). */
 .xl-menu { min-width: 200px; max-width: 280px; padding: var(--space-1); display: flex; flex-direction: column; gap: var(--space-1); }
