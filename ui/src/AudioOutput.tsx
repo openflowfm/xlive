@@ -30,6 +30,14 @@ function keepOutput(c: OutputChoice) {
   return invoke('audio_set_output', { choice: c });
 }
 
+let devices: Promise<OutputDevice[]> | null = null;
+/** The output devices on this machine (looked up once; `refresh` looks again). */
+export function outputDevices(refresh = false): Promise<OutputDevice[]> {
+  if (!T?.core?.invoke) return Promise.resolve([]);
+  if (refresh || !devices) devices = invoke<OutputDevice[]>('audio_outputs');
+  return devices;
+}
+
 // The engine starts out on the system default: tell it what this machine chose.
 if (T?.core?.invoke) void invoke('audio_set_output', { choice: savedOutput() }).catch(() => {});
 
@@ -45,8 +53,8 @@ export function OutputChooser() {
   const [choice, setChoice] = useState<OutputChoice>(savedOutput);
   const [devices, setDevices] = useState<OutputDevice[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const scan = () => { invoke<OutputDevice[]>('audio_outputs').then(setDevices).catch((e) => { setDevices([]); setError(String(e)); }); };
-  useEffect(scan, []);
+  const scan = (refresh = true) => { outputDevices(refresh).then(setDevices).catch((e) => { setDevices([]); setError(String(e)); }); };
+  useEffect(() => scan(false), []);
 
   const set = (c: OutputChoice) => { setChoice(c); setError(null); keepOutput(c).catch((e) => setError(String(e))); };
   const list = devices ?? [];
@@ -65,7 +73,7 @@ export function OutputChooser() {
       <Stack direction="row" gap={2} align="center">
         <Select name="Device" label="Output device" items={items} index={Math.max(0, index)} disabled={devices === null}
           onChange={(i) => set({ device: i === 0 ? null : names[i - 1], first: 0 })} />
-        <Button label="Refresh" variant="quiet" onPress={scan} tip="Look for devices again (after plugging one in)" />
+        <Button label="Refresh" variant="quiet" onPress={() => scan()} tip="Look for devices again (after plugging one in)" />
       </Stack>
       <Select name="Master to" label="Master outputs" items={outs} index={pairIndex} disabled={!dev || outs.length < 2}
         onChange={(i) => set({ ...choice, first: 2 * i })} />

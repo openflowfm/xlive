@@ -40,6 +40,10 @@ export interface StripState {
   inserts: InsertState[];
   fader: number; // 0…127; 100 = unity
   mute: boolean; solo: boolean;
+  /** Desktop app: the device output it also goes to, from 0 (a pair or group bus takes two). */
+  direct?: number | null;
+  /** Desktop app: whether it still feeds its group or the master (true when unset). */
+  toMaster?: boolean;
 }
 
 /** A return track: whatever its inserts make of the sends, then its fader. */
@@ -47,6 +51,8 @@ export interface ReturnState {
   name: string; fader: number; mute: boolean; inserts: InsertState[];
   /** Its own shelves after the inserts (dB), and balance -100…100. */
   lf: number; hf: number; bal: number;
+  /** Desktop app: its direct out (a pair, from this output) and whether it still feeds the master. */
+  direct?: number | null; toMaster?: boolean;
 }
 /** The master: a mastering chain, top to bottom, each section with its IN key. */
 export interface MasterState {
@@ -74,7 +80,11 @@ export interface MixSnapshot {
   links?: Link[];
   /** Channels switched off (unchecked in the Channels view): silent, settings kept. */
   off?: number[];
+  /** Desktop app: where the direct outs are taken from (pre-fader when unset). */
+  tap?: Tap;
 }
+/** A direct out's tap point: the track as recorded, after the channel's processing (before its fader), or after fader and mute. */
+export type Tap = 'raw' | 'pre' | 'post';
 
 /** How many insert slots a strip shows (Pro Tools' A–E). */
 export const SLOTS = 5;
@@ -136,6 +146,7 @@ export function migrate(m: Old): MixSnapshot | null {
       groups: (m.groups ?? []).map((g: Old) => ({ ...g, members: [...(g.members ?? [])], bus: { ...STRIP, ...g.bus, sends: [...(g.bus?.sends ?? [])], inserts: [...(g.bus?.inserts ?? [])] } })),
       master: { ...MASTER, ...(m.master ?? {}) },
       links: Array.isArray(m.links) ? m.links.filter((l: Old) => Array.isArray(l) && l.length === 2).map((l: Old) => [l[0], l[1]] as Link) : [],
+      ...(m.tap === 'raw' || m.tap === 'pre' || m.tap === 'post' ? { tap: m.tap as Tap } : {}),
     };
   }
   const o = m.master ?? {};
@@ -190,6 +201,9 @@ export interface MixEngine {
   /** Channels switched off (unchecked in the Channels view): silent and off the console, settings kept. */
   readonly off: number[];
   setOff(channels: number[]): void;
+  /** Desktop app: the direct outs' tap point. */
+  tap?: Tap;
+  setTap?(t: Tap): void;
   /** Inserts that couldn't load, by id, with why. */
   failed: Record<string, string>;
   /** Called when something changes underneath the UI (a plug-in failed to load, playback ended). */

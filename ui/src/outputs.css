@@ -1,0 +1,5 @@
+/* The Outputs sheet (Outputs.tsx): one row per channel, its output and whether it stays in the mix. */
+.xl-outs-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 12px; align-items: center; }
+.xl-outs-head, .xl-outs-row { display: contents; }
+.xl-outs-name { display: flex; gap: 6px; align-items: baseline; min-width: 0; overflow: hidden; white-space: nowrap; }
+.xl-outs-row > :last-child, .xl-outs-head > :last-child { justify-self: center; }

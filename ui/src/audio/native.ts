@@ -3,7 +3,7 @@
 // mix and sends it over whenever it changes; the engine plays it and reports position and meters.
 import {
   MASTER, RETURN, STRIP, defaultReturns, fitSends, newGroup, startFader, uid, withoutMembers,
-  type GroupState, type Levels, type Link, type MasterState, type MixEngine, type MixSnapshot, type PlayerLike, type ReturnState, type StripState,
+  type GroupState, type Levels, type Link, type MasterState, type MixEngine, type MixSnapshot, type PlayerLike, type ReturnState, type StripState, type Tap,
 } from './mix';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -72,6 +72,7 @@ export class NativeConsole implements MixEngine {
   /** Linked stereo pairs: the engine runs each through its L strip (see mixer/mod.rs). */
   readonly links: Link[];
   off: number[] = [];
+  tap: Tap = 'pre';
 
   constructor(path: string, s: { channels: number; duration: number }, live: number[], names: string[] = [], links: Link[] = []) {
     this.links = links.map(([a, b]) => [a, b] as Link);
@@ -118,6 +119,7 @@ export class NativeConsole implements MixEngine {
 
   set(c: number, patch: Partial<StripState>) { Object.assign(this.strips[c], patch); this.push(); }
   setOff(channels: number[]) { this.off = [...channels]; this.push(); }
+  setTap(t: Tap) { this.tap = t; this.push(); }
   setReturn(r: number, patch: Partial<ReturnState>) { Object.assign(this.returns[r], patch); this.push(); }
   addReturn(name = '') { this.returns = [...this.returns, { ...RETURN, name, inserts: [] }]; this.fit(); this.push(); }
   removeReturn(r: number) {
@@ -152,7 +154,7 @@ export class NativeConsole implements MixEngine {
   }
 
   snapshot(): MixSnapshot {
-    return { version: 2, strips: this.strips.map((x) => structuredClone(x)), returns: this.returns.map((r) => structuredClone(r)), groups: this.groups.map((g) => structuredClone(g)), master: { ...this.masterState }, links: this.links.map(([a, b]) => [a, b] as Link), off: [...this.off] };
+    return { version: 2, strips: this.strips.map((x) => structuredClone(x)), returns: this.returns.map((r) => structuredClone(r)), groups: this.groups.map((g) => structuredClone(g)), master: { ...this.masterState }, links: this.links.map(([a, b]) => [a, b] as Link), off: [...this.off], tap: this.tap };
   }
 
   /** The mix with every plug-in's state as it is now, so a saved mix brings the plug-ins back as set. */
@@ -171,6 +173,7 @@ export class NativeConsole implements MixEngine {
     this.groups = structuredClone(m.groups ?? []);
     this.fit();
     Object.assign(this.masterState, { ...MASTER, ...(m.master ?? {}) });
+    this.tap = m.tap ?? 'pre';
     this.push();
   }
 
