@@ -3,6 +3,7 @@ import { Button, Text } from '@satoramoto/zen';
 import type { PlayerLike } from './audio/mix';
 import type { Song } from './engine/songs';
 import { hms } from './engine/core.js';
+import { useConsole, type Desk } from './live';
 
 /**
  * The session bar, under the title bar: the transport, then the whole recording as one overview,
@@ -20,16 +21,11 @@ export function SessionBar({ player, duration, markers, env, songs, finding, onS
   /** Also told about a seek (the Channels tiles' playhead follows the player on its own). */
   onSeek?(seconds: number): void;
 }) {
-  const [t, setT] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  useEffect(() => {
-    if (!player) { setT(0); setPlaying(false); return; }
-    let raf = 0;
-    const tick = () => { setT(player.position()); setPlaying(player.isPlaying); raf = requestAnimationFrame(tick); };
-    tick();
-    player.onEnded = () => setPlaying(false);
-    return () => cancelAnimationFrame(raf);
-  }, [player]);
+  // From the live bus: the clock's second and whether it's playing, each re-rendering this bar only
+  // when it changes (once a second while playing); the playhead itself is painted every frame below.
+  const [t, desk] = useConsole((f) => Math.floor(f.t));
+  const [playing] = useConsole((f) => f.playing);
+  const now = () => desk.frame.t;
 
   const seek = (s: number) => { if (!player) return; const v = Math.max(0, Math.min(duration, s)); player.seek(v); onSeek?.(v); };
   // The song the playhead is in, or the last one before it.
@@ -38,11 +34,11 @@ export function SessionBar({ player, duration, markers, env, songs, finding, onS
   const prev = () => {
     // As in a DAW: back to this song's start, or to the one before if already there.
     const starts = [0, ...songs.map((g) => g.start), ...markers.map((m) => m.seconds)].sort((a, b) => a - b);
-    seek([...starts].reverse().find((s) => s < t - 1.5) ?? 0);
+    seek([...starts].reverse().find((s) => s < now() - 1.5) ?? 0);
   };
   const next = () => {
     const starts = [...songs.map((g) => g.start), ...markers.map((m) => m.seconds)].sort((a, b) => a - b);
-    const s = starts.find((x) => x > t + 0.5);
+    const s = starts.find((x) => x > now() + 0.5);
     if (s !== undefined) seek(s);
   };
 
@@ -74,18 +70,30 @@ export function SessionBar({ player, duration, markers, env, songs, finding, onS
             : finding ? 'Finding songs…' : duration >= 120 ? 'No songs found' : ''}
         </Text>
       </div>
-      <Overview duration={duration} t={t} markers={markers} env={env} songs={songs} disabled={!player} onSeek={seek} />
+      <Overview desk={desk} duration={duration} t={t} markers={markers} env={env} songs={songs} disabled={!player} onSeek={seek} />
       <Text role="caption" tone="muted" tabular className="xl-sbar-len">{hms(duration)}</Text>
     </div>
   );
 }
 
 /** The overview itself: a slider over the whole session, drawn as the mix's loudness. */
-function Overview({ duration, t, markers, env, songs, disabled, onSeek }: {
-  duration: number; t: number; markers: { seconds: number }[]; env?: Float32Array; songs: Song[]; disabled: boolean; onSeek(s: number): void;
+function Overview({ desk, duration, t, markers, env, songs, disabled, onSeek }: {
+  desk: Desk; duration: number; t: number; markers: { seconds: number }[]; env?: Float32Array; songs: Song[]; disabled: boolean; onSeek(s: number): void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<number | null>(null);
+  // The playhead and the played shade: one variable on the overview, written every frame from the
+  // bus (only when it moved, and not while dragging), drawn with transforms.
+  const dragging = useRef(false);
+  dragging.current = drag !== null;
+  useEffect(() => {
+    let last = '';
+    return desk.onFrame((f) => {
+      const el = ref.current; if (!el || dragging.current) return;
+      const v = f.at.toFixed(5);
+      if (v !== last || !el.style.getPropertyValue('--xl-ov-t')) { last = v; el.style.setProperty('--xl-ov-t', v); }
+    });
+  }, [desk]);
   const [hover, setHover] = useState<number | null>(null);
   const d = duration || 1;
   // The loudness as a mirrored shape: 60 dB of range, louder outward, each column the loudest of
@@ -110,6 +118,7 @@ function Overview({ duration, t, markers, env, songs, disabled, onSeek }: {
     <div ref={ref} className="xl-ov" role="slider" tabIndex={disabled ? -1 : 0} aria-label="Position in the session"
       aria-valuemin={0} aria-valuemax={Math.round(d)} aria-valuenow={Math.round(shown)} aria-valuetext={hms(shown)} aria-disabled={disabled || undefined}
       data-dragging={drag !== null || undefined}
+      style={drag !== null ? ({ '--xl-ov-t': String(drag / d) } as React.CSSProperties) : undefined}
       onPointerDown={(e) => {
         if (disabled || e.button !== 0) return;
         try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* a scripted pointer */ }
@@ -121,6 +130,7 @@ function Overview({ duration, t, markers, env, songs, disabled, onSeek }: {
       onPointerLeave={() => setHover(null)}
       onKeyDown={(e) => {
         const big = e.shiftKey ? 30 : 5;
+        const t = desk.frame.t;
         if (e.key === 'ArrowLeft') onSeek(t - big);
         else if (e.key === 'ArrowRight') onSeek(t + big);
         else if (e.key === 'Home') onSeek(0);
@@ -140,8 +150,8 @@ function Overview({ duration, t, markers, env, songs, disabled, onSeek }: {
         <svg className="xl-ov-wave" viewBox={`0 0 ${path.cols} 2`} preserveAspectRatio="none" aria-hidden><path d={path.d} /></svg>
       ) : <span className="xl-ov-wait" />}
       {markers.map((m, i) => <i key={i} className="xl-ov-marker" style={{ left: `${(m.seconds / d) * 100}%` }} title={`Marker ${i + 1} · ${hms(m.seconds)}`} />)}
-      <i className="xl-ov-played" style={{ width: `${(shown / d) * 100}%` }} />
-      <i className="xl-ov-head" style={{ left: `${(shown / d) * 100}%` }} />
+      <i className="xl-ov-played" />
+      <i className="xl-ov-head" />
       {hover !== null && drag === null && <i className="xl-ov-hover" style={{ left: `${(hover / d) * 100}%` }} />}
       {tip && <span className="xl-ov-tip" style={{ left: `${((drag ?? hover!) / d) * 100}%` }}>{drag !== null ? hms(drag) : tip}</span>}
     </div>

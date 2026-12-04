@@ -7,6 +7,7 @@ import { TrackChooser, UpdateButton, savedTrack, type Track } from './Update';
 import { OutputChooser } from './AudioOutput';
 import { ConsoleView } from './Console';
 import { SessionBar } from './Overview';
+import { DeskProvider, useDesk } from './live';
 import { Console as WebConsole, loadMix, saveMix, withLinks, type MixEngine as Engine } from './audio/console';
 import { NativeConsole, nativeAvailable } from './audio/native';
 import { overview, stereoHints, type PairStats } from './engine/overview';
@@ -206,17 +207,24 @@ export function App() {
 
   const cancel = () => { backend.cancel(); if (!isApp) setStatus({ kind: 'note', message: 'Cancelled. Partial files were removed.' }); };
 
-  // The channel tiles' playhead: one CSS variable on the grid, moved every frame while playing.
+  // The session's live bus (see live.ts): one clock for the transport, the playheads and the meters.
+  const bus = useDesk(engine?.player ?? null, engine, s?.duration ?? 0);
+
+  // The channel tiles' playheads, moved by the bus's frames: each by its own transform, written
+  // only when the position changed, so a frame restyles 32 lines and re-renders nothing.
   const gridRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!engine || !s) return;
-    let raf = 0;
-    const tick = () => { gridRef.current?.style.setProperty('--xl-ph', String(engine.player.position() / (s.duration || 1))); raf = requestAnimationFrame(tick); };
-    tick();
-    return () => cancelAnimationFrame(raf);
-  }, [engine, s, view]);
+    let last = '';
+    return bus.onFrame((f) => {
+      const v = f.at.toFixed(5);
+      if (v === last) return;
+      last = v;
+      gridRef.current?.querySelectorAll<HTMLElement>('.xl-wave-ph').forEach((e) => e.style.setProperty('--xl-ph', v));
+    });
+  }, [bus, view]);
 
   return (
+    <DeskProvider value={bus}>
     <div className="xl-page" data-app={isApp || undefined} data-view={view === 1 ? 'console' : undefined} data-side={sideOpen ? undefined : 'closed'}
       style={{ ...(desk ? { background: desk } : {}), '--xl-side-w': `${sideW}px` } as React.CSSProperties}>
       {/* A control bar after Ableton's: small clusters in sunken wells, readouts in a mono face,
@@ -311,7 +319,7 @@ export function App() {
               onSeek={engine ? (f) => engine.player.seek(f * s.duration) : undefined}
               onToggle={(cs, on) => patch(cur.key, (x) => { const sel = new Set(x.sel); for (const c of cs) { if (on) sel.add(c); else sel.delete(c); } return { ...x, sel, touched: true }; })}
               onLinks={(links: Link[]) => { if (engine) keepMix(engine, s.id); saveLinks(s.id, links); patch(cur.key, (x) => ({ ...x, links })); }}
-              onName={(c, v) => { if (engine) { engine.set(c, { name: v }); saveSoon(engine, s.id); } patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; const sel = new Set(x.sel); sel.add(c); return { ...x, names, sel, touched: true }; }); }} />
+              onName={(c, v) => { if (engine) { engine.set(c, { name: v }); bus.touch(`ch${c}`); saveSoon(engine, s.id); } patch(cur.key, (x) => { const names = x.names.slice(); names[c] = v; const sel = new Set(x.sel); sel.add(c); return { ...x, names, sel, touched: true }; }); }} />
             )}
           </section>
         )}
@@ -341,6 +349,7 @@ export function App() {
       )}
       {sheet === 'how' && <How onClose={() => setSheet(null)} />}
     </div>
+    </DeskProvider>
   );
 }
 
@@ -637,13 +646,14 @@ function Tile({ chans, st, disabled, hint, partners, onSeek, onToggle, onName, o
  */
 function Wave({ wave, silent, hot, onSeek, label, tag }: { wave?: Float32Array; silent: boolean; hot: boolean; onSeek?(f: number): void; label: string; tag?: string }) {
   const n = wave?.length ?? 0;
-  let d = '';
-  if (wave && n) {
+  // The shape is built once per waveform, not on every render of the grid (a keystroke in a name).
+  const d = useMemo(() => {
+    if (!wave || !n) return '';
     const h = (v: number) => Math.max(0.004, Math.min(1, Math.sqrt(v)));
     const top: string[] = [], bot: string[] = [];
     for (let i = 0; i < n; i++) { const y = h(wave[i]); top.push(`${i} ${(1 - y).toFixed(3)}`, `${i + 1} ${(1 - y).toFixed(3)}`); bot.push(`${i + 1} ${(1 + y).toFixed(3)}`, `${i} ${(1 + y).toFixed(3)}`); }
-    d = `M${top.join('L')}L${bot.reverse().join('L')}Z`;
-  }
+    return `M${top.join('L')}L${bot.reverse().join('L')}Z`;
+  }, [wave, n]);
   return (
     <div className="xl-wave" data-silent={silent || undefined} data-hot={hot || undefined} role="img" aria-label={label}
       onPointerDown={onSeek ? (e) => { if (e.button !== 0) return; const r = e.currentTarget.getBoundingClientRect(); onSeek(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))); } : undefined}>
