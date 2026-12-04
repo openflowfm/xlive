@@ -55,11 +55,17 @@ pub struct StripState {
     pub eq_on: bool, pub lf_freq: f64, pub mf_freq: f64, pub mf_q: f64, pub hf_freq: f64,
     /// The compressor in or out of circuit; out, its setting is kept for when it goes back in.
     pub comp_on: bool,
+    /// Its direct out: the device output it also goes to (from 0), as a console's direct out does.
+    /// A mono channel takes that one output; a linked pair or a group bus takes it and the next.
+    pub direct: Option<usize>,
+    /// Whether it still feeds the mix (its group, or the master). Off, it's heard only on its
+    /// direct out (and through its sends).
+    pub to_master: bool,
 }
 impl Default for StripState {
     fn default() -> Self {
         StripState { trim: 0.0, comp: 0.0, high: 0.0, mid: 0.0, low: 0.0, filter: 0.0, pan: 0.0, width: 100.0, sends: vec![], fader: 100.0, mute: false, solo: false, inserts: vec![],
-            locut: false, phase: false, eq_on: true, lf_freq: 100.0, mf_freq: 1200.0, mf_q: 0.7, hf_freq: 8000.0, comp_on: true }
+            locut: false, phase: false, eq_on: true, lf_freq: 100.0, mf_freq: 1200.0, mf_q: 0.7, hf_freq: 8000.0, comp_on: true, direct: None, to_master: true }
     }
 }
 
@@ -69,8 +75,10 @@ pub struct ReturnState {
     pub name: String, pub fader: f64, pub mute: bool, pub inserts: Vec<InsertState>,
     /// The return's own shelves (dB) and balance (-100…100).
     pub lf: f64, pub hf: f64, pub bal: f64,
+    /// Its direct out (a pair, from this output) and whether it still feeds the master.
+    pub direct: Option<usize>, pub to_master: bool,
 }
-impl Default for ReturnState { fn default() -> Self { ReturnState { name: String::new(), fader: 100.0, mute: false, inserts: vec![], lf: 0.0, hf: 0.0, bal: 0.0 } } }
+impl Default for ReturnState { fn default() -> Self { ReturnState { name: String::new(), fader: 100.0, mute: false, inserts: vec![], lf: 0.0, hf: 0.0, bal: 0.0, direct: None, to_master: true } } }
 
 /// The master: a mastering chain, top to bottom, each section with its IN key.
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -116,6 +124,29 @@ pub struct Snapshot {
     /// Channels switched off (unchecked) in the Channels view: out of the mix and off the console,
     /// their settings kept for when they come back.
     pub off: Vec<usize>,
+    /// Where every direct out is taken from.
+    pub tap: Tap,
+}
+
+/// A direct out's tap point. `Raw` is the track as recorded; `Pre` is after the channel's own
+/// processing and inserts, before its fader (a console's usual direct out); `Post` is after the
+/// fader and mute, before pan. Raw and pre don't follow mute or solo: the desk does that.
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Tap { Raw, #[default] Pre, Post }
+
+/// Add a block to a direct out: onto output `d` (and `d + 1` when it's a `pair`). A stereo signal
+/// to one output is summed to mono; a mono one to a pair goes to both. Outputs the device
+/// hasn't got are skipped.
+fn tap_out(outs: &mut [Vec<f32>], d: Option<usize>, pair: bool, l: &[f32], r: Option<&[f32]>) {
+    let Some(d) = d else { return };
+    let n = l.len();
+    if pair {
+        if let Some(o) = outs.get_mut(d) { for k in 0..n { o[k] += l[k]; } }
+        if let Some(o) = outs.get_mut(d + 1) { let src = r.unwrap_or(l); for k in 0..n { o[k] += src[k]; } }
+    } else if let Some(o) = outs.get_mut(d) {
+        match r { Some(r) => for k in 0..n { o[k] += (l[k] + r[k]) * 0.5; }, None => for k in 0..n { o[k] += l[k]; } }
+    }
 }
 
 /// Fader position to gain: 100 is unity, 127 about +6 dB, 0 silence (mix[flow]'s cubic taper).
@@ -239,6 +270,8 @@ struct Strip {
     inserts: Vec<Insert>,
     fader: Ramp, mute: Ramp, pan: Ramp, width: Ramp, sends: Vec<Ramp>,
     l: Vec<f32>, r: Vec<f32>,
+    /// Its direct out, whether it feeds the mix, and whether it's switched off (silent everywhere).
+    direct: Option<usize>, to_master: bool, off: bool,
 }
 
 fn hold3(m: &[AtomicU32; 3], v: [f32; 3]) { for i in 0..3 { Meters::hold(&m[i], v[i]); } }
@@ -264,6 +297,7 @@ impl Strip {
             eq_r: ChanEq::new(sr), hp_r: Biquad::new(Kind::Highpass, 10.0, 0.0, sr), lp_r: Biquad::new(Kind::Lowpass, sr / 2.0, 0.0, sr),
             inserts: vec![], fader: Ramp::new(1.0), mute: Ramp::new(1.0), pan: Ramp::new(0.0), width: Ramp::new(1.0), sends: vec![],
             l: vec![0.0; MAX_BLOCK], r: vec![0.0; MAX_BLOCK],
+            direct: None, to_master: true, off: false,
         }
     }
     /// Every control but the inserts and mute, from its state.
@@ -286,6 +320,8 @@ impl Strip {
         self.pan.set((st.pan / 100.0) as f32);
         self.sends.resize(nret, Ramp::new(0.0));
         for (r, g) in self.sends.iter_mut().enumerate() { let v = st.sends.get(r).copied().unwrap_or(0.0) / 100.0; g.set((v * v) as f32); }
+        self.direct = st.direct;
+        self.to_master = st.to_master;
     }
     fn settle(&mut self) {
         for r in [&mut self.trim, &mut self.makeup, &mut self.fader, &mut self.mute, &mut self.pan, &mut self.width].into_iter().chain(self.sends.iter_mut()) { r.settle(); }
@@ -295,7 +331,7 @@ impl Strip {
 /// A group's bus: a strip run in stereo (the strip's own right-side EQ and filters do the R side).
 struct Group { s: Strip }
 
-struct Return { inserts: Vec<Insert>, fader: Ramp, eq: [ChanEq; 2], bal: Ramp, l: Vec<f32>, r: Vec<f32> }
+struct Return { inserts: Vec<Insert>, fader: Ramp, eq: [ChanEq; 2], bal: Ramp, l: Vec<f32>, r: Vec<f32>, direct: Option<usize>, to_master: bool }
 
 /// The master's chain, in signal order.
 struct Chain {
@@ -344,6 +380,9 @@ pub struct Mixer {
     master: Ramp,
     chain: Chain,
     pub meters: Arc<Meters>,
+    /// The device's outputs, for the direct outs (none offline).
+    pub outs: Vec<Vec<f32>>,
+    tap: Tap,
     state: Snapshot,
     applied: bool,
 }
@@ -357,6 +396,8 @@ impl Mixer {
             sr, live, slot, partner: vec![None; channels], hidden: vec![false; channels], strips, returns: vec![], groups: vec![], route: vec![None; channels], master: Ramp::new(1.0),
             chain: Chain::new(sr),
             meters: Arc::new(Meters::new(channels)),
+            outs: vec![],
+            tap: Tap::Pre,
             state: Snapshot::default(),
             applied: false,
         }
@@ -404,11 +445,12 @@ impl Mixer {
         let off_at = |c: usize| off.get(c).copied().unwrap_or(false);
         let soloing = snap.strips.iter().enumerate().any(|(c, s)| s.solo && !hidden.get(c).copied().unwrap_or(false) && !off_at(c)) || snap.groups.iter().take(ng).any(|g| g.bus.solo);
         let nret = snap.returns.len().min(MAX_RETURNS);
-        while self.returns.len() < nret { self.returns.push(Return { inserts: vec![], fader: Ramp::new(0.0), eq: [ChanEq::new(sr), ChanEq::new(sr)], bal: Ramp::new(0.0), l: vec![0.0; MAX_BLOCK], r: vec![0.0; MAX_BLOCK] }); }
+        while self.returns.len() < nret { self.returns.push(Return { inserts: vec![], fader: Ramp::new(0.0), eq: [ChanEq::new(sr), ChanEq::new(sr)], bal: Ramp::new(0.0), l: vec![0.0; MAX_BLOCK], r: vec![0.0; MAX_BLOCK], direct: None, to_master: true }); }
         self.returns.truncate(nret);
         for (c, s) in self.strips.iter_mut().enumerate() {
             let st = snap.strips.get(c).cloned().unwrap_or_default();
             s.set(&st, nret, sr);
+            s.off = off_at(c);
             let in_solo_group = self.route[c].map(group_solo).unwrap_or(false);
             s.mute.set(if !off_at(c) && if soloing { st.solo || in_solo_group } else { !st.mute } { 1.0 } else { 0.0 });
             take(&mut s.inserts, &st.inserts, &mut pool, 30.0);
@@ -425,10 +467,12 @@ impl Mixer {
             ret.fader.set(if st.mute { 0.0 } else { fader_gain(st.fader) });
             for eq in ret.eq.iter_mut() { eq.set(true, 120.0, st.lf.clamp(-18.0, 18.0), 1000.0, 0.0, 0.7, 8000.0, st.hf.clamp(-18.0, 18.0)); }
             ret.bal.set((st.bal / 100.0) as f32);
+            ret.direct = st.direct; ret.to_master = st.to_master;
             take(&mut ret.inserts, &st.inserts, &mut pool, 100.0);
         }
         self.master.set(fader_gain(snap.master.fader));
         self.chain.set(&snap.master);
+        self.tap = snap.tap;
         if !self.applied {
             // The first settings are where it starts, not somewhere to glide to.
             self.applied = true;
@@ -439,6 +483,14 @@ impl Mixer {
         }
         self.state = snap.clone();
         pool.into_values().collect()
+    }
+
+    /// Give the direct outs `n` device outputs (0 for none). Not for the audio thread: it allocates.
+    pub fn set_outputs(&mut self, n: usize) { self.outs = (0..n).map(|_| vec![0.0; MAX_BLOCK]).collect(); }
+
+    /// Whether anything is routed to a direct out.
+    pub fn has_direct(&self) -> bool {
+        self.state.strips.iter().any(|s| s.direct.is_some()) || self.state.groups.iter().any(|g| g.bus.direct.is_some()) || self.state.returns.iter().any(|r| r.direct.is_some())
     }
 
     /// Clear every effect's memory (tails, delay lines): after a seek.
@@ -455,6 +507,8 @@ impl Mixer {
         out_l.fill(0.0); out_r.fill(0.0);
         for r in self.returns.iter_mut() { r.l[..n].fill(0.0); r.r[..n].fill(0.0); }
         for g in self.groups.iter_mut() { g.s.l[..n].fill(0.0); g.s.r[..n].fill(0.0); }
+        for o in self.outs.iter_mut() { o[..n].fill(0.0); }
+        let (outs, tap) = (&mut self.outs, self.tap);
         let meters = self.meters.clone();
         for (i, &c) in self.live.iter().enumerate() {
             let Some(x) = inputs.get(i) else { continue };
@@ -467,11 +521,13 @@ impl Mixer {
             };
             if let Some(b) = self.partner[c] {
                 let y = self.slot.get(b).and_then(|&j| inputs.get(j)).copied();
-                stereo_pair(s, &mut self.returns, &meters, c, b, x, y, n, out_l, out_r);
+                stereo_pair(s, &mut self.returns, &meters, c, b, x, y, n, out_l, out_r, outs, tap);
                 continue;
             }
             let (l, r) = (&mut s.l[..n], &mut s.r[..n]);
             l.copy_from_slice(&x[..n]);
+            let direct = if s.off { None } else { s.direct };
+            if tap == Tap::Raw { tap_out(outs, direct, false, l, None); }
             if s.sign < 0.0 { l.iter_mut().for_each(|x| *x = -*x); }
             if s.locut { s.lc.run(l); }
             s.trim.apply(l);
@@ -486,12 +542,14 @@ impl Mixer {
                 r.copy_from_slice(l);
                 for ins in s.inserts.iter_mut() { ins.process(l, r); }
             }
+            if tap == Tap::Pre { tap_out(outs, direct, false, l, if stereo { Some(r) } else { None }); }
             // Fader (metered), then mute, sends and pan.
             for k in 0..n { let g = s.fader.at(k, n); l[k] *= g; if stereo { r[k] *= g; } }
             s.fader.settle();
             Meters::hold(&meters.strips[c], peak(l).max(if stereo { peak(r) } else { 0.0 }));
             for k in 0..n { let m = s.mute.at(k, n); l[k] *= m; if stereo { r[k] *= m; } }
             s.mute.settle();
+            if tap == Tap::Post { tap_out(outs, direct, false, l, if stereo { Some(r) } else { None }); }
             for (ri, g) in s.sends.iter_mut().enumerate() {
                 let ret = &mut self.returns[ri];
                 if g.cur == 0.0 && g.target == 0.0 { continue; }
@@ -499,6 +557,7 @@ impl Mixer {
                 for k in 0..n { let gk = g.at(k, n); ret.l[k] += l[k] * gk; ret.r[k] += src_r[k] * gk; }
                 g.settle();
             }
+            if !s.to_master { s.pan.settle(); continue; }
             let (p0, p1) = (s.pan.cur, s.pan.target);
             for k in 0..n {
                 let p = p0 + (p1 - p0) * (k + 1) as f32 / n as f32;
@@ -516,6 +575,7 @@ impl Mixer {
         for (gi, grp) in self.groups.iter_mut().enumerate() {
             let s = &mut grp.s;
             let (l, r) = (&mut s.l[..n], &mut s.r[..n]);
+            if tap == Tap::Raw { tap_out(outs, s.direct, true, l, Some(r)); }
             if s.sign < 0.0 { l.iter_mut().chain(r.iter_mut()).for_each(|x| *x = -*x); }
             if s.locut { s.lc.run(l); s.lc_r.run(r); }
             for k in 0..n { let g = s.trim.at(k, n); l[k] *= g; r[k] *= g; }
@@ -526,11 +586,13 @@ impl Mixer {
             hold3(&meters.group_eq[gi], max3(s.eq.activity(), s.eq_r.activity()));
             if s.filter_on { s.hp.run(l); s.lp.run(l); s.hp_r.run(r); s.lp_r.run(r); }
             for ins in s.inserts.iter_mut() { ins.process(l, r); }
+            if tap == Tap::Pre { tap_out(outs, s.direct, true, l, Some(r)); }
             for k in 0..n { let g = s.fader.at(k, n); l[k] *= g; r[k] *= g; }
             s.fader.settle();
             Meters::hold(&meters.groups[gi], peak(l).max(peak(r)));
             for k in 0..n { let m = s.mute.at(k, n); l[k] *= m; r[k] *= m; }
             s.mute.settle();
+            if tap == Tap::Post { tap_out(outs, s.direct, true, l, Some(r)); }
             for (ri, g) in s.sends.iter_mut().enumerate() {
                 let ret = &mut self.returns[ri];
                 if g.cur == 0.0 && g.target == 0.0 { continue; }
@@ -538,6 +600,7 @@ impl Mixer {
                 g.settle();
             }
             // Its pan is a balance: centred, the bus passes as it came.
+            if !s.to_master { s.pan.settle(); continue; }
             let (p0, p1) = (s.pan.cur, s.pan.target);
             for k in 0..n {
                 let (a, b) = pan_stereo(p0 + (p1 - p0) * (k + 1) as f32 / n as f32, l[k], r[k]);
@@ -550,6 +613,15 @@ impl Mixer {
             for ins in ret.inserts.iter_mut() { ins.process(l, r); }
             ret.eq[0].run(l); ret.eq[1].run(r);
             Meters::hold(&meters.returns[ri], peak(l).max(peak(r)));
+            if tap != Tap::Post { tap_out(outs, ret.direct, true, l, Some(r)); }
+            else if let Some(d) = ret.direct {
+                // After its fader: the gain ramp on both sides, then out.
+                let (f0, f1) = (ret.fader.cur, ret.fader.target);
+                for (side, src) in [(0, &*l), (1, &*r)] {
+                    if let Some(o) = outs.get_mut(d + side) { for k in 0..n { o[k] += src[k] * (f0 + (f1 - f0) * (k + 1) as f32 / n as f32); } }
+                }
+            }
+            if !ret.to_master { ret.fader.settle(); ret.bal.settle(); continue; }
             let (b0, b1) = (ret.bal.cur, ret.bal.target);
             for k in 0..n {
                 let g = ret.fader.at(k, n);
@@ -602,10 +674,12 @@ impl Mixer {
 /// takes the louder side, so both are squeezed alike and the image stays put. Then width
 /// (mid/side), the stereo sends, and balance in place of pan.
 #[allow(clippy::too_many_arguments)]
-fn stereo_pair(s: &mut Strip, returns: &mut [Return], meters: &Meters, a: usize, b: usize, x: &[f32], y: Option<&[f32]>, n: usize, out_l: &mut [f32], out_r: &mut [f32]) {
+fn stereo_pair(s: &mut Strip, returns: &mut [Return], meters: &Meters, a: usize, b: usize, x: &[f32], y: Option<&[f32]>, n: usize, out_l: &mut [f32], out_r: &mut [f32], outs: &mut [Vec<f32>], tap: Tap) {
     let (l, r) = (&mut s.l[..n], &mut s.r[..n]);
     l.copy_from_slice(&x[..n]);
     match y { Some(y) => r.copy_from_slice(&y[..n]), None => r.fill(0.0) }
+    let direct = if s.off { None } else { s.direct };
+    if tap == Tap::Raw { tap_out(outs, direct, true, l, Some(r)); }
     if s.sign < 0.0 { l.iter_mut().chain(r.iter_mut()).for_each(|x| *x = -*x); }
     if s.locut { s.lc.run(l); s.lc_r.run(r); }
     ramp2(&mut s.trim, l, r);
@@ -622,16 +696,19 @@ fn stereo_pair(s: &mut Strip, returns: &mut [Return], meters: &Meters, a: usize,
         }
     }
     s.width.settle();
+    if tap == Tap::Pre { tap_out(outs, direct, true, l, Some(r)); }
     ramp2(&mut s.fader, l, r);
     Meters::hold(&meters.strips[a], peak(l));
     if let Some(m) = meters.strips.get(b) { Meters::hold(m, peak(r)); }
     ramp2(&mut s.mute, l, r);
+    if tap == Tap::Post { tap_out(outs, direct, true, l, Some(r)); }
     for (ri, g) in s.sends.iter_mut().enumerate() {
         let Some(ret) = returns.get_mut(ri) else { continue };
         if g.cur == 0.0 && g.target == 0.0 { continue; }
         for k in 0..n { let gk = g.at(k, n); ret.l[k] += l[k] * gk; ret.r[k] += r[k] * gk; }
         g.settle();
     }
+    if !s.to_master { s.pan.settle(); return; }
     let (p0, p1) = (s.pan.cur, s.pan.target);
     for k in 0..n {
         let (gl, gr) = balance(p0 + (p1 - p0) * (k + 1) as f32 / n as f32);
@@ -659,7 +736,7 @@ mod tests {
         Snapshot {
             strips: (0..strips).map(|_| StripState { sends: vec![0.0, 0.0], ..Default::default() }).collect(),
             returns: vec![ReturnState { name: "Reverb".into(), inserts: vec![reverb], ..Default::default() }, ReturnState { name: "Delay".into(), inserts: vec![delay], ..Default::default() }],
-            master: MasterState::default(), groups: vec![], links: vec![], off: vec![],
+            master: MasterState::default(), groups: vec![], links: vec![], off: vec![], tap: Tap::Pre,
         }
     }
 
@@ -710,6 +787,80 @@ mod tests {
         for _ in 0..100 { m.process(&[&z], &mut l, &mut r); heard = heard.max(peak(&r)); }
         // hard-left channel, so anything on the right came back from the delay return
         assert!(heard > 0.05, "{heard}");
+    }
+
+    /// Run `blocks` blocks of `x` on channel 0 (and silence on any other); the last block's master and direct outs.
+    fn run(m: &mut Mixer, x: f32, blocks: usize) -> (Vec<f32>, Vec<f32>) {
+        let xs = vec![x; MAX_BLOCK];
+        let z = vec![0.0f32; MAX_BLOCK];
+        let ins: Vec<&[f32]> = m.live.iter().map(|&c| if c == 0 { &xs[..] } else { &z[..] }).collect();
+        let (mut l, mut r) = (vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]);
+        for _ in 0..blocks { m.process(&ins, &mut l, &mut r); }
+        (l, r)
+    }
+
+    #[test]
+    fn direct_out_pre_fader_ignores_the_fader_and_can_leave_the_master() {
+        let mut m = Mixer::new(48000.0, 2, vec![0, 1]);
+        m.set_outputs(8);
+        let mut s = snap(2);
+        s.strips[0].direct = Some(4);
+        s.strips[0].fader = 50.0;
+        s.strips[0].comp_on = false;
+        let mut f = built(&m, &s);
+        m.apply(&s, &mut f);
+        let (l, _) = run(&mut m, 0.25, 10);
+        assert!((m.outs[4][100] - 0.25).abs() < 1e-4, "{}", m.outs[4][100]);
+        assert!(m.outs.iter().enumerate().all(|(i, o)| i == 4 || peak(&o[..MAX_BLOCK]) == 0.0));
+        assert!(l[100] > 0.001, "still in the master");
+        // Out of the mix: only the direct out has it.
+        s.strips[0].to_master = false;
+        m.apply(&s, &mut HashMap::new());
+        let (l, r) = run(&mut m, 0.25, 10);
+        assert!(peak(&l).max(peak(&r)) < 1e-6);
+        assert!((m.outs[4][100] - 0.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn direct_out_post_fader_follows_fader_and_mute_and_raw_ignores_trim() {
+        let mut m = Mixer::new(48000.0, 1, vec![0]);
+        m.set_outputs(2);
+        let mut s = snap(1);
+        s.strips[0].direct = Some(1);
+        s.strips[0].fader = 0.0;
+        s.strips[0].trim = 6.0;
+        s.tap = Tap::Post;
+        let mut f = built(&m, &s);
+        m.apply(&s, &mut f);
+        run(&mut m, 0.25, 10);
+        assert!(peak(&m.outs[1]) < 1e-6);
+        s.tap = Tap::Raw;
+        m.apply(&s, &mut HashMap::new());
+        run(&mut m, 0.25, 10);
+        assert!((m.outs[1][10] - 0.25).abs() < 1e-6, "raw is the track as recorded");
+        // A switched-off channel is silent on its direct out too.
+        s.off = vec![0];
+        m.apply(&s, &mut HashMap::new());
+        run(&mut m, 0.25, 1);
+        assert_eq!(peak(&m.outs[1]), 0.0);
+    }
+
+    #[test]
+    fn a_linked_pair_and_a_group_go_out_on_pairs() {
+        let mut m = Mixer::new(48000.0, 3, vec![0, 1, 2]);
+        m.set_outputs(8);
+        let mut s = snap(3);
+        s.links = vec![[0, 1]];
+        s.strips[0].direct = Some(2);
+        s.strips[0].comp_on = false;
+        s.strips[2].comp_on = false;
+        s.groups = vec![GroupState { id: "g".into(), name: "Drums".into(), members: vec![0], bus: StripState { sends: vec![0.0, 0.0], direct: Some(6), comp_on: false, ..Default::default() }, ..Default::default() }];
+        let mut f = built(&m, &s);
+        m.apply(&s, &mut f);
+        run(&mut m, 0.25, 10); // only channel 0 (the pair's L) has signal
+        assert!((m.outs[2][100] - 0.25).abs() < 1e-4);
+        assert!(peak(&m.outs[3]) < 1e-6, "R of the pair is silent");
+        assert!(peak(&m.outs[6]) > 0.1, "the group bus carries it, L side");
     }
 
     #[test]
