@@ -5,6 +5,7 @@
 
 pub mod dsp;
 pub mod plugins;
+pub mod output;
 pub mod playback;
 #[cfg(target_os = "macos")]
 pub mod au;
