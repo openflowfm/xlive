@@ -26,7 +26,7 @@ export function plugins(refresh = false): Promise<PluginInfo[]> {
 const inserts = (m: { strips: StripState[]; returns: ReturnState[]; groups?: GroupState[] }) =>
   [...m.strips.flatMap((s) => s.inserts), ...m.returns.flatMap((r) => r.inserts), ...(m.groups ?? []).flatMap((g) => g.bus.inserts)];
 
-interface Status extends Levels { position: number; playing: boolean; ended: boolean }
+interface Status extends Levels { position: number; playing: boolean; ended: boolean; outputNote?: string | null }
 
 class NativePlayer implements PlayerLike {
   onEnded?: () => void;
@@ -57,6 +57,9 @@ export class NativeConsole implements MixEngine {
   masterState: MasterState = { ...MASTER };
   failed: Record<string, string> = {};
   onUpdate?: () => void;
+  /** Where it's playing isn't what Settings asked for (the device is gone, or lacks that pair). */
+  onOutputNote?: (note: string) => void;
+  private outputNote: string | null = null;
   private token = uid();
   private ready: Promise<unknown>;
   private sending = false; private dirty = false;
@@ -89,6 +92,8 @@ export class NativeConsole implements MixEngine {
     try {
       const s = await this.call<Status>('mixer_status');
       const was = this.player.isPlaying;
+      const note = s.outputNote ?? null;
+      if (note !== this.outputNote) { this.outputNote = note; if (note) this.onOutputNote?.(note); }
       this.player.update(s);
       this.meters = { strips: s.strips, returns: s.returns, groups: s.groups ?? [], master: s.master, gr: s.gr, groupGr: s.groupGr, eq: s.eq, groupEq: s.groupEq, lr: s.lr, vu: s.vu, masterGr: s.masterGr, lufs: s.lufs };
       if (was !== this.player.isPlaying) this.onUpdate?.();

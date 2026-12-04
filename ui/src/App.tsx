@@ -4,6 +4,7 @@ import { backend, isApp, type Dest, type Item, type Location, type Progress } fr
 import { hms, outputBytes } from './engine/core.js';
 import { ThemeChooser } from './Themes';
 import { TrackChooser, UpdateButton, savedTrack, type Track } from './Update';
+import { OutputChooser } from './AudioOutput';
 import { ConsoleView } from './Console';
 import { SessionBar } from './Overview';
 import { Console as WebConsole, loadMix, saveMix, withLinks, type MixEngine as Engine } from './audio/console';
@@ -165,6 +166,7 @@ export function App() {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       : new WebConsole(cur.session as any, backend.reader(cur), chans, names, undefined, links);
     e.player.onError = (err) => setStatus({ kind: 'error', message: `Playback stopped: ${err.message}` });
+    if (e instanceof NativeConsole) e.onOutputNote = (message) => setStatus({ kind: 'note', message });
     // Bring back this recording's last mix (kept in local storage, never on the card), names too.
     const saved = loadMix(cur.session.id);
     if (saved) {
@@ -322,6 +324,12 @@ export function App() {
               <Stack gap={2}>
                 <Text role="label">Updates</Text>
                 <TrackChooser track={track} onChange={setTrack} />
+              </Stack>
+            )}
+            {isApp && (
+              <Stack gap={2}>
+                <Text role="label">Audio output</Text>
+                <OutputChooser />
               </Stack>
             )}
             <Stack gap={2}>

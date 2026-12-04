@@ -2,10 +2,11 @@
 //! streams the session's files through it to the output device (or offline, to a file).
 
 use super::dsp::MAX_BLOCK;
+use super::output::{self, OutputChoice};
 use super::plugins::{self, Plugin};
 use super::{default_mix, Insert, Mixer, Proc, Snapshot};
 use crate::engine::{read_block, Session};
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, StreamTrait};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -34,11 +35,14 @@ pub struct Engine {
     snap: Snapshot,
     shared: Arc<Shared>,
     stream: Option<StreamBox>,
+    /// Where it plays, and what's worth saying about it (a missing device, a pair it lacks).
+    output: OutputChoice,
+    note: Option<String>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Status { pub position: f64, pub playing: bool, pub ended: bool, pub strips: Vec<f32>, pub returns: Vec<f32>, pub groups: Vec<f32>, pub master: f32, #[serde(flatten)] pub extra: super::Extra }
+pub struct Status { pub position: f64, pub playing: bool, pub ended: bool, pub strips: Vec<f32>, pub returns: Vec<f32>, pub groups: Vec<f32>, pub master: f32, pub output_note: Option<String>, #[serde(flatten)] pub extra: super::Extra }
 
 fn decode(raw: &[u8], frames: usize, s: &Session, live: &[usize], out: &mut [f32]) {
     let ba = s.block_align as usize;
@@ -60,7 +64,7 @@ fn decode(raw: &[u8], frames: usize, s: &Session, live: &[usize], out: &mut [f32
 impl Engine {
     pub fn new(session: Session, live: Vec<usize>) -> Self {
         let mixer = Mixer::new(session.sample_rate as f64, session.channels as usize, live);
-        Engine { session, mixer: Arc::new(Mutex::new(mixer)), plugins: HashMap::new(), names: HashMap::new(), failed: HashMap::new(), snap: Snapshot::default(), shared: Arc::new(Shared::default()), stream: None }
+        Engine { session, mixer: Arc::new(Mutex::new(mixer)), plugins: HashMap::new(), names: HashMap::new(), failed: HashMap::new(), snap: Snapshot::default(), shared: Arc::new(Shared::default()), stream: None, output: OutputChoice::default(), note: None }
     }
 
     /// Set the whole mix. Plug-ins new to it are loaded here (this runs on the main thread, where
@@ -126,21 +130,27 @@ impl Engine {
         let (strips, returns, groups, master, extra) = { let m = self.mixer.lock().unwrap(); let (a, b, c, d) = m.meters.read(nret, self.snap.groups.len()); (a, b, c, d, m.meters.extra(self.snap.groups.len())) };
         let ended = self.shared.ended.swap(false, Ordering::Relaxed);
         if ended { self.shared.playing.store(false, Ordering::Relaxed); }
-        Status { position: self.position(), playing: self.shared.playing.load(Ordering::Relaxed), ended, strips, returns, groups, master, extra }
+        Status { position: self.position(), playing: self.shared.playing.load(Ordering::Relaxed), ended, strips, returns, groups, master, output_note: self.note.clone(), extra }
     }
 
-    /// Play from `from` seconds, through the default output device.
+    /// Play through another device or pair from now on: straight away if it's playing.
+    pub fn set_output(&mut self, choice: OutputChoice) -> Result<(), String> {
+        if choice == self.output { return Ok(()); }
+        self.output = choice;
+        self.note = None;
+        if self.stream.is_some() && self.shared.playing.load(Ordering::Relaxed) { return self.play(self.position()); }
+        Ok(())
+    }
+
+    /// Play from `from` seconds, through the chosen output (the system default unless one is set).
+    /// Core Audio switches the device to the session's rate as the stream opens.
     pub fn play(&mut self, from: f64) -> Result<(), String> {
         self.pause();
         let sr = self.session.sample_rate;
         let start = ((from.max(0.0) * sr as f64) as u64).min(self.session.frames.saturating_sub(1));
-        let device = cpal::default_host().default_output_device().ok_or("No audio output device.")?;
-        let def = device.default_output_config().map_err(|e| e.to_string())?;
-        let channels = def.channels().max(1) as usize;
-        let supported = device.supported_output_configs().map_err(|e| e.to_string())?
-            .any(|c| c.channels() as usize == channels && c.min_sample_rate().0 <= sr && c.max_sample_rate().0 >= sr && c.sample_format() == cpal::SampleFormat::F32);
-        if !supported { return Err(format!("The output device can't play {sr} Hz.")); }
-        let config = cpal::StreamConfig { channels: channels as u16, sample_rate: cpal::SampleRate(sr), buffer_size: cpal::BufferSize::Default };
+        let opened = output::open(&self.output, sr)?;
+        self.note = opened.note.clone();
+        let (device, config, channels, first) = (opened.device, opened.config, opened.channels, opened.first);
 
         let shared = Arc::new(Shared::default());
         shared.pos.store(start, Ordering::Relaxed);
@@ -189,11 +199,7 @@ impl Engine {
                 let mut ins: [&[f32]; 64] = [&[]; 64];
                 for (li, slot) in ins.iter_mut().enumerate().take(nlive.min(64)) { *slot = &c.data[li * c.frames + *off..li * c.frames + *off + n]; }
                 if let Ok(mut m) = mixer.lock() { m.process(&ins[..nlive.min(64)], &mut l[..n], &mut r[..n]); }
-                for k in 0..n {
-                    let o = &mut out[(done + k) * channels..(done + k + 1) * channels];
-                    o[0] = l[k];
-                    if channels > 1 { o[1] = r[k]; for x in o[2..].iter_mut() { *x = 0.0; } }
-                }
+                output::write_master(&mut out[done * channels..(done + n) * channels], channels, first, &l[..n], &r[..n]);
                 cs.pos.store(c.start + (*off + n) as u64, Ordering::Relaxed);
                 *off += n;
                 done += n;
@@ -272,7 +278,7 @@ pub fn write_wav(path: &std::path::Path, sr: u32, data: &[f32]) -> Result<(), St
     std::fs::write(path, h).map_err(|e| e.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))] // it scans for an Audio Unit
 mod tests {
     use super::*;
     use crate::mixer::{InsertState, ReturnState, StripState, MasterState};

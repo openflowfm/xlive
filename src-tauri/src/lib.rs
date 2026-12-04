@@ -16,6 +16,8 @@ struct AppState {
     cancel: Mutex<Option<Arc<AtomicBool>>>,
     console: Mutex<Option<(String, mixer::playback::Engine)>>,
     plugins: Mutex<Option<Vec<mixer::plugins::PluginInfo>>>,
+    /// Where the console plays (Settings → Audio), for every console opened from now on.
+    output: Mutex<mixer::output::OutputChoice>,
 }
 
 // ---------------------------------------------------------------- the native console
@@ -42,6 +44,7 @@ fn mixer_open(app: tauri::AppHandle, token: String, path: String, live: Vec<usiz
     let mut slot = state.console.lock().unwrap();
     if let Some((_, mut old)) = slot.take() { old.close(); }
     let mut e = mixer::playback::Engine::new(s, live);
+    let _ = e.set_output(state.output.lock().unwrap().clone());
     let failed = e.apply(mix);
     *slot = Some((token, e));
     Ok(failed)
@@ -66,6 +69,17 @@ fn mixer_close(app: tauri::AppHandle, token: String) -> Result<(), String> {
         let mut slot = state.console.lock().unwrap();
         if slot.as_ref().map(|(t, _)| *t == token).unwrap_or(false) { if let Some((_, mut e)) = slot.take() { e.close(); } }
     })
+}
+/// The output devices on this machine, for Settings → Audio.
+#[tauri::command]
+async fn audio_outputs() -> Result<Vec<mixer::output::OutputDevice>, String> {
+    tauri::async_runtime::spawn_blocking(mixer::output::list).await.map_err(|e| e.to_string())
+}
+/// Play through `choice` from now on; an open console switches straight away, even mid-song.
+#[tauri::command]
+fn audio_set_output(choice: mixer::output::OutputChoice, state: State<'_, AppState>) -> Result<(), String> {
+    *state.output.lock().unwrap() = choice.clone();
+    match state.console.lock().unwrap().as_mut() { Some((_, e)) => e.set_output(choice), None => Ok(()) }
 }
 #[tauri::command]
 fn mixer_play(token: String, from: f64, state: State<'_, AppState>) -> Result<(), String> { with_console(&token, &state, |e| e.play(from)) }
@@ -237,7 +251,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![scan, levels, read_block, export, cancel_export, mixer_open, mixer_apply, mixer_close, mixer_play, mixer_pause, mixer_seek, mixer_status, mixer_states, mixer_render, plugin_editor, plugin_list, update_check, update_install])
+        .invoke_handler(tauri::generate_handler![scan, levels, read_block, export, cancel_export, mixer_open, mixer_apply, mixer_close, mixer_play, mixer_pause, mixer_seek, mixer_status, mixer_states, mixer_render, audio_outputs, audio_set_output, plugin_editor, plugin_list, update_check, update_install])
         .run(tauri::generate_context!())
         .expect("error while running xlive[flow]");
 }

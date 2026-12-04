@@ -14,6 +14,13 @@ const PLUGINS = [
   ['AUPeakLimiter', 'aufx:lmtr:appl'], ['AUPitch', 'aufx:tmpt:appl'], ['AUReverb2', 'aufx:rvb2:appl'],
 ].map(([name, id]) => ({ kind: 'au' as const, id, name, vendor: 'Apple' }));
 
+/** A Mac with an 18-out interface plugged in, as Settings → Audio output lists it. */
+const OUTPUTS = [
+  { name: 'MacBook Pro Speakers', channels: 2, rate: 48000, rates: [44100, 48000, 88200, 96000], isDefault: true },
+  { name: 'Studio Interface', channels: 18, rate: 44100, rates: [44100, 48000, 88200, 96000], isDefault: false },
+  { name: 'Aggregate Device', channels: 20, rate: 48000, rates: [44100, 48000], isDefault: false },
+];
+
 export function installFakeTauri() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const w = window as any;
@@ -21,6 +28,8 @@ export function installFakeTauri() {
   const answers: Record<string, () => unknown> = {
     update_check: () => null,
     plugin_list: () => PLUGINS,
+    audio_outputs: () => OUTPUTS,
+    audio_set_output: () => null,
   };
   w.__TAURI__ = {
     core: {
