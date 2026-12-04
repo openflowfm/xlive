@@ -456,6 +456,40 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
 .xl-sechead + .xl-band::before { display: none; }
 .xl-band[data-off] .xl-gr { opacity: .45; }
 
+/* The channel EQ, laid out like a British console's: bands colour-coded (HF red, MF green, LF
+   brown, from the theme's own danger, success and warning), gain left and frequency right on a
+   stagger, stepped printed lines between the bands, and the section's name and IN key across from
+   MF's Q, where the console prints EQUALISER. */
+.xl-eq {
+  --xl-eq-hf: var(--danger); --xl-eq-mf: var(--success); --xl-eq-lf: color-mix(in oklab, var(--warning) 55%, #7a3612);
+  display: flex; flex-direction: column; border-top: var(--border-width) solid var(--border); padding: 2px 0 3px;
+}
+.xl-strip .xl-knobs > .xl-eq { flex: 3 0 auto; }
+.xl-eqb { position: relative; flex: 1 0 auto; display: flex; align-items: flex-start; justify-content: space-evenly; gap: 2px; padding: 0 2px; }
+.xl-eqb > .xl-col { gap: 1px; }
+.xl-eqb[data-band="hf"] { --xl-tone: var(--xl-eq-hf); }
+.xl-eqb[data-band="mf"] { --xl-tone: var(--xl-eq-mf); }
+.xl-eqb[data-band="lf"] { --xl-tone: var(--xl-eq-lf); }
+/* The stagger: HF's frequency sits low, MF's a little low, LF's high (its gain low). */
+.xl-eqb[data-band="hf"] > .xl-col:last-child { padding-top: calc(var(--xl-type-micro) + 8px); }
+.xl-eqb[data-band="mf"] > .xl-col:last-child { padding-top: 10px; gap: 6px; }
+.xl-eqb[data-band="lf"] > .xl-col:first-child { padding-top: 6px; }
+.xl-eqb-name {
+  align-self: flex-start; font-family: var(--font-sans); font-size: var(--xl-type-micro); line-height: 1; letter-spacing: var(--xl-track-micro);
+  font-weight: var(--weight-strong); color: color-mix(in oklab, var(--xl-tone) 65%, var(--text-1));
+}
+.xl-eqline { display: block; width: 100%; height: 8px; flex: none; overflow: visible; }
+.xl-eqline polyline { fill: none; stroke: var(--border-strong); stroke-width: var(--border-width); }
+.xl-eq-select { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.xl-eq-select > span { font-family: var(--font-sans); font-size: var(--xl-type-micro); line-height: 1; letter-spacing: var(--xl-track-micro); text-transform: uppercase; font-weight: var(--weight-strong); color: var(--text-3); }
+.xl-eq-select .xl-key { height: calc(var(--xl-type-micro) + 6px); padding: 0 5px; }
+/* Each cap carries its band's colour at rest too, as a console's coloured caps do, under the ring. */
+.xl-eq .yh-knob__body { box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--xl-c) 60%, transparent); }
+/* Units as printed (dB, kHz, Hz), not in capitals. */
+.xl-eq .yh-knob__label { text-transform: none; }
+.xl-eq[data-off] .yh-knob { opacity: .45; }
+.xl-eq[data-off] :is(.xl-eqb-name, .xl-eq-select > span) { color: var(--text-4); }
+
 /* Bands: printed hairlines with a step where the band changes, its name in small capitals. */
 .xl-band {
   position: relative; display: flex; align-items: flex-start; justify-content: space-between; gap: 2px;
@@ -604,7 +638,7 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
 /* The View menu's parts, hidden on every strip at once. */
 .xl-console[data-hide~="inserts"] .xl-inserts,
 .xl-console[data-hide~="dyn"] :is(.xl-sechead[data-part="dyn"], .xl-band-dyn),
-.xl-console[data-hide~="eq"] :is(.xl-sechead[data-part="eq"], .xl-eqband),
+.xl-console[data-hide~="eq"] :is(.xl-sechead[data-part="eq"], .xl-eqband, .xl-eq),
 .xl-console[data-hide~="sends"] .xl-sends { display: none; }
 .xl-view-chip { display: inline-flex; }
 .xl-console ~ .lib-popover .xl-menu, .xl-menu[role="menu"] { min-width: 210px; }
