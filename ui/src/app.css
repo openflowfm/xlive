@@ -443,15 +443,14 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
 .xl-lower { position: relative; flex: none; height: var(--xl-lower); display: flex; flex-direction: column; gap: 2px; border-top: var(--border-width) solid var(--border-strong); padding-top: 5px; }
 .xl-lower .xl-strip-fader { flex: 1 1 0; min-height: 0; }
 .xl-strip-keys { display: flex; flex-direction: column; gap: 2px; align-items: stretch; }
-.xl-strip-keys .xl-strip-ms { border-top: 0; padding: 0; justify-content: stretch; }
-.xl-strip-keys .xl-strip-ms > * { flex: 1; min-width: 0; }
+.xl-strip-keys .xl-strip-ms { border-top: 0; }
 .xl-strip-keys .yh-lamp, .xl-strip-keys .lib-lamp { width: 100%; }
 
 /* A section's header (DYN, EQ): its printed name and an IN key, as on the master's sections. */
-.xl-sechead { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 2px 2px 1px; border-top: var(--border-width) solid var(--border); }
+.xl-sechead { display: grid; grid-template-columns: 1fr 1fr; align-items: center; justify-items: center; padding: 3px 2px 2px; border-top: var(--border-width) solid var(--border); }
+.xl-sechead > span { justify-self: start; padding-left: 1px; }
 .xl-sechead > span { font-family: var(--font-sans); font-size: var(--xl-type-micro); letter-spacing: var(--xl-track-micro); text-transform: uppercase; font-weight: var(--weight-strong); color: var(--text-3); }
 .xl-sechead[data-off] > span { color: var(--text-4); }
-.xl-sechead .xl-key { height: calc(var(--xl-type-micro) + 6px); padding: 0 5px; }
 .xl-sechead + .xl-band { border-top: 0; }
 .xl-sechead + .xl-band::before { display: none; }
 .xl-band[data-off] .xl-gr { opacity: .45; }
@@ -465,24 +464,21 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
   display: flex; flex-direction: column; border-top: var(--border-width) solid var(--border); padding: 2px 0 3px;
 }
 .xl-strip .xl-knobs > .xl-eq { flex: 3 0 auto; }
-.xl-eqb { position: relative; flex: 1 0 auto; display: flex; align-items: flex-start; justify-content: space-evenly; gap: 2px; padding: 0 2px; }
+.xl-eqb { position: relative; flex: 1 0 auto; display: grid; grid-template-columns: 1fr 1fr; align-items: start; justify-items: center; gap: 0 2px; padding: calc(var(--xl-type-micro) + 3px) 2px 2px; }
 .xl-eqb > .xl-col { gap: 1px; }
 .xl-eqb[data-band="hf"] { --xl-tone: var(--xl-eq-hf); }
 .xl-eqb[data-band="mf"] { --xl-tone: var(--xl-eq-mf); }
 .xl-eqb[data-band="lf"] { --xl-tone: var(--xl-eq-lf); }
-/* The stagger: HF's frequency sits low, MF's a little low, LF's high (its gain low). */
-.xl-eqb[data-band="hf"] > .xl-col:last-child { padding-top: calc(var(--xl-type-micro) + 8px); }
-.xl-eqb[data-band="mf"] > .xl-col:last-child { padding-top: 10px; gap: 6px; }
-.xl-eqb[data-band="lf"] > .xl-col:first-child { padding-top: 6px; }
+/* One stagger, as every band has it: the right column sits a step lower than the left. */
+.xl-eqb > .xl-col:last-child { padding-top: var(--xl-stagger, 8px); gap: 4px; }
 .xl-eqb-name {
-  align-self: flex-start; font-family: var(--font-sans); font-size: var(--xl-type-micro); line-height: 1; letter-spacing: var(--xl-track-micro);
+  position: absolute; left: 3px; top: 2px; font-family: var(--font-sans); font-size: var(--xl-type-micro); line-height: 1; letter-spacing: var(--xl-track-micro);
   font-weight: var(--weight-strong); color: color-mix(in oklab, var(--xl-tone) 65%, var(--text-1));
 }
 .xl-eqline { display: block; width: 100%; height: 8px; flex: none; overflow: visible; }
 .xl-eqline polyline { fill: none; stroke: var(--border-strong); stroke-width: var(--border-width); }
 .xl-eq-select { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .xl-eq-select > span { font-family: var(--font-sans); font-size: var(--xl-type-micro); line-height: 1; letter-spacing: var(--xl-track-micro); text-transform: uppercase; font-weight: var(--weight-strong); color: var(--text-3); }
-.xl-eq-select .xl-key { height: calc(var(--xl-type-micro) + 6px); padding: 0 5px; }
 /* Each cap carries its band's colour at rest too, as a console's coloured caps do, under the ring. */
 .xl-eq .yh-knob__body { box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--xl-c) 60%, transparent); }
 /* Units as printed (dB, kHz, Hz), not in capitals. */
@@ -491,23 +487,25 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
 .xl-eq[data-off] :is(.xl-eqb-name, .xl-eq-select > span) { color: var(--text-4); }
 
 /* Bands: printed hairlines with a step where the band changes, its name in small capitals. */
+/* Every band is the same grid: two columns on the strip's thirds, each control centred in its
+   column (a lone one in the middle), the band's name printed top-left, even padding. */
 .xl-band {
-  position: relative; display: flex; align-items: flex-start; justify-content: space-between; gap: 2px;
-  padding: 3px 2px calc(var(--xl-type-micro) + 3px); border-top: var(--border-width) solid var(--border);
+  position: relative; display: grid; grid-template-columns: 1fr 1fr; align-items: start; justify-items: center; gap: 2px 2px;
+  padding: 3px 2px 4px; border-top: var(--border-width) solid var(--border);
 }
+.xl-band[data-band] { padding-top: calc(var(--xl-type-micro) + 3px); }
+.xl-band:has(> :only-child) { grid-template-columns: 1fr; }
 .xl-band::before { content: ""; position: absolute; top: -1px; right: 0; width: 10px; height: 4px; border-top: var(--border-width) solid var(--border-strong); transform: skewX(-45deg); transform-origin: left top; }
 .xl-band[data-band]::after {
-  content: attr(data-band); position: absolute; right: 2px; bottom: 1px;
+  content: attr(data-band); position: absolute; left: 3px; top: 2px; line-height: 1;
   font-family: var(--font-sans); font-size: var(--xl-type-micro); letter-spacing: var(--xl-track-micro); color: var(--text-4); font-weight: var(--weight-strong);
 }
-.xl-band > :nth-child(2), .xl-band > .xl-col:nth-child(2) { margin-top: 10px; } /* the stagger */
+.xl-band > :nth-child(even) { margin-top: var(--xl-stagger, 8px); } /* the stagger, the same everywhere */
 .xl-band[data-off] .yh-knob { opacity: .45; }
 .xl-band-pan { justify-content: center; padding-bottom: 3px; }
-.xl-band-pan > :nth-child(2) { margin-top: 0; }
+.xl-band-pan > :nth-child(even) { margin-top: 0; }
 .xl-strip[data-stereo] .xl-band-pan .yh-knob { --yh-knob-ring: 24px; }
-.xl-sends { flex-wrap: wrap; justify-content: space-around; }
-.xl-sends > * { margin-top: 0 !important; }
-.xl-sends > :nth-child(even) { margin-top: 10px !important; }
+
 .xl-band-fx { padding-bottom: 3px; }
 .xl-col { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .xl-keys { gap: 4px; }
@@ -577,22 +575,29 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
 .xl-console[data-grouped] .xl-strips > .xl-strip, .xl-console[data-grouped] .xl-bus { margin-top: 0; }
 .xl-console[data-grouped] .xl-strips > .xl-strip { margin-top: var(--xl-gbar); }
 .xl-console[data-grouped] .xl-bus { padding-top: var(--xl-gbar); }
-/* Keys: small hardware caps, lit amber (in), green (EQ in, solo) or red (stem) when pressed. */
+/* Keys: one kind of button everywhere, an illuminated hardware cap. Unlit it's a dark glossy cap;
+   pressed it lights in its colour (amber unless it says otherwise, green or red), with a glow. */
 .xl-key {
+  --xl-lamp: var(--warning);
   all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
-  min-width: 0; height: calc(var(--xl-type-micro) + 8px); padding: 0 4px; border-radius: 3px;
-  font-family: var(--font-sans); font-size: var(--xl-type-micro); font-weight: var(--weight-strong); letter-spacing: var(--xl-track-micro); white-space: nowrap;
-  color: var(--text-2); background: linear-gradient(var(--surface-3, var(--surface-2)), var(--surface-2));
-  box-shadow: inset 0 0 0 var(--border-width) var(--border-strong), 0 1px 0 rgba(0,0,0,.35);
+  /* Every key is the same square cap (one physical part): a long legend wraps, smaller, as printed. */
+  flex: none; width: var(--xl-cap-size, 24px); height: var(--xl-cap-size, 24px); padding: 0 1px; border-radius: 3px;
+  font-family: var(--font-sans); font-size: calc(var(--xl-type-micro) - 2px); font-weight: var(--weight-strong); letter-spacing: 0;
+  line-height: 1.05; text-align: center; white-space: normal;
+  color: var(--text-2);
+  background: linear-gradient(color-mix(in oklab, var(--surface-3, var(--surface-2)) 82%, white), var(--surface-1, var(--surface-2)));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.16), inset 0 0 0 1px rgba(0,0,0,.75), 0 1px 1px rgba(0,0,0,.5);
 }
+.xl-key[data-hue="green"] { --xl-lamp: var(--success); }
+.xl-key[data-hue="red"] { --xl-lamp: var(--danger); }
 .xl-key:hover { color: var(--text-1); }
 .xl-key:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.xl-key[aria-pressed="true"] { color: #1a1206; background: var(--warning); box-shadow: 0 0 6px color-mix(in oklab, var(--warning) 60%, transparent); }
-.xl-key[data-hue="green"][aria-pressed="true"] { background: var(--success); box-shadow: 0 0 6px color-mix(in oklab, var(--success) 60%, transparent); }
-.xl-key[data-hue="red"][aria-pressed="true"] { color: #fff; background: var(--danger); box-shadow: 0 0 6px color-mix(in oklab, var(--danger) 60%, transparent); }
-.xl-key[data-wide] { width: 100%; }
-.xl-keys .xl-key { width: 100%; }
-.xl-strip-keys .xl-strip-ms .xl-key { flex: 1; }
+.xl-key[aria-pressed="true"] {
+  color: color-mix(in oklab, var(--xl-lamp) 18%, black);
+  background: linear-gradient(color-mix(in oklab, var(--xl-lamp) 55%, white), var(--xl-lamp));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.55), inset 0 0 0 1px color-mix(in oklab, var(--xl-lamp) 45%, black), 0 0 7px color-mix(in oklab, var(--xl-lamp) 60%, transparent);
+}
+
 /* The sessions sidebar folds away to give the console its width. */
 .xl-side-toggle { all: unset; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 5px; color: var(--text-3); flex: none; }
 .xl-side-toggle:hover { color: var(--text-1); background: var(--surface-2); }
@@ -605,11 +610,7 @@ html[data-opaque] .xl-page[data-app] { background: var(--surface-0); }
 /* Strips use their room evenly: a band's knobs spread across the strip's width (not pushed to its
    edges), and the bands share the knob area's height, each centred in its share, so no strip
    leaves an empty middle or an empty foot above the faders. */
-.xl-strip .xl-knobs > .xl-band { flex: 1 0 auto; align-items: center; justify-content: space-evenly; }
-.xl-strip .xl-knobs > .xl-band.xl-sends { justify-content: space-evenly; }
-.xl-strip .xl-knobs > .xl-band > :nth-child(2), .xl-strip .xl-knobs > .xl-band > .xl-col:nth-child(2) { margin-top: 0; translate: 0 5px; }
-.xl-strip .xl-knobs > .xl-band > :first-child { translate: 0 -5px; }
-.xl-strip .xl-knobs > .xl-band-pan > * { translate: none; }
+.xl-strip .xl-knobs > .xl-band { flex: 1 0 auto; align-content: center; }
 
 /* ── Taking hold of strips. The body selects (a drag sweeps a range), so it never selects text;
    the name plate moves the strip; the right edge sets every track's width. */
@@ -678,3 +679,46 @@ html[data-resizing="col"], html[data-resizing="col"] * { cursor: col-resize !imp
 .xl-rot-level > .xl-vu { min-height: 58px; }
 .xl-strip[data-muted] .xl-rot-level > .xl-k { opacity: .45; }
 .xl-strip-master .xl-rot-level { gap: 8px; }
+/* A channel's rotary mixer, on the same two columns as the bands above: the sends stacked in the
+   left column, pan in the right, the level knob (the hero) across both below, and the meters
+   along the right edge, out of the grid. */
+.xl-rot { position: relative; display: grid; grid-template-columns: 1fr 1fr; align-items: start; justify-items: center; gap: 2px; padding: 3px 2px 4px; }
+.xl-rot-sends, .xl-rot-pan { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.xl-rot-lvl { grid-column: 1 / -1; margin-top: -6px; }
+.xl-rot-meters { position: absolute; right: 1px; top: 4px; bottom: 4px; display: flex; gap: 1px; }
+.xl-rot-meters > .xl-vu { min-height: 0; height: 100%; }
+.xl-strip[data-muted] .xl-rot-lvl { opacity: .45; }
+.xl-console[data-hide~="sends"] .xl-rot-sends { visibility: hidden; }
+/* Mute and solo over the two columns, like every other pair of controls. */
+.xl-strip-keys .xl-strip-ms { display: grid; grid-template-columns: 1fr 1fr; justify-items: center; padding: 0 2px; }
+.xl-strip .xl-k[data-size="xl"] .yh-knob { --yh-knob-ring: calc(var(--xl-track) * .5); }
+
+/* ── The hardware look (rotary mixer): a printed tick scale round the knob, a black knurled skirt
+   with a glossy cap, and a white pointer line turned to the knob's value (--xl-a, set by K). A
+   send's cap carries its return's colour. The activity ring and glow still work over it. */
+.xl-hw .yh-knob__ring { display: none; }
+.xl-hw .yh-knob__track {
+  inset: 0; --lib-surface-texture: none; background: repeating-conic-gradient(from 225deg, var(--text-3) 0 2.2deg, transparent 2.2deg 27deg);
+  box-shadow: none; border: 0;
+  -webkit-mask: radial-gradient(closest-side, transparent 80%, #000 81%), conic-gradient(from 225deg, #000 272deg, transparent 0);
+          mask: radial-gradient(closest-side, transparent 80%, #000 81%), conic-gradient(from 225deg, #000 272deg, transparent 0);
+  -webkit-mask-composite: source-in; mask-composite: intersect;
+}
+.xl-hw .yh-knob__body {
+  inset: 16%; --lib-surface-texture: none; border: 0;
+  background:
+    radial-gradient(circle at 38% 28%, rgba(255,255,255,.34), transparent 40%),
+    radial-gradient(circle, var(--xl-cap, #2c2c2f) 0 46%, #0d0d0e 47% 62%, transparent 63%),
+    repeating-conic-gradient(#17171a 0 6deg, #3b3b40 6deg 12deg);
+  box-shadow: 0 2px 3px rgba(0,0,0,.65), inset 0 0 0 1px #000;
+}
+.xl-hw .yh-knob__body::after {
+  content: ""; position: absolute; inset: 0; border-radius: 50%; pointer-events: none; transform: rotate(var(--xl-a, 0deg));
+  background: linear-gradient(#f3f0e8, #f3f0e8) 50% 6% / 2px 38% no-repeat;
+}
+.xl-hw .xl-k[data-hue] { --xl-cap: color-mix(in oklab, var(--xl-c) 85%, black); }
+.xl-hw .yh-knob[data-unused] .yh-knob__body { opacity: 1; }
+/* Pan is the right column's one control in the rotary mixer, so it takes the column's full size. */
+.xl-strip .xl-rot-pan .xl-k[data-size="lg"] .yh-knob { --yh-knob-ring: calc(var(--xl-track) * .44); padding-inline: 0; }
+/* A knob's printed name stays on one line in a strip's narrow columns. */
+.xl-strip .yh-knob__label { white-space: nowrap; overflow: visible; }
