@@ -38,7 +38,7 @@ function useMeterPainter(root: React.RefObject<HTMLElement | null>) {
     const ladder = (el: Element | null, gr: number) => { if (el) el.querySelectorAll('i').forEach((i, k) => flag(i, 'data-on', gr >= STEPS[k])); };
     const strip = (el: Element, sig: number, gr: number, eq: [number, number, number] | undefined, sigR?: number) => {
       put(el.querySelector('.yh-fader__meter'), '--yh-fader-m', sig.toFixed(3));
-      const vus = el.querySelectorAll(':scope :is(.xl-strip-fader, .xl-rot-level) > .xl-vu');
+      const vus = el.querySelectorAll(':scope :is(.xl-strip-fader, .xl-rot-level, .xl-rot-meters) > .xl-vu');
       vu(vus[0], sig); if (sigR !== undefined) vu(vus[1], sigR);
       const led = el.querySelector('.xl-led'); if (led) { flag(led, 'data-on', sig > 0.02); flag(led, 'data-hot', sig > 0.97); }
       ladder(el.querySelector('.xl-band-dyn:not([data-off]) .xl-gr'), gr);
@@ -66,7 +66,7 @@ function useMeterPainter(root: React.RefObject<HTMLElement | null>) {
       const m = r.querySelector('.xl-strip-master');
       if (m) {
         put(m.querySelector('.yh-fader__meter'), '--yh-fader-m', (l ? scale(l.master) : 0).toFixed(3));
-        const vus = m.querySelectorAll(':is(.xl-strip-fader, .xl-rot-level) > .xl-vu');
+        const vus = m.querySelectorAll(':is(.xl-strip-fader, .xl-rot-level, .xl-rot-meters) > .xl-vu');
         vu(vus[0], l ? scale(l.lr?.[0] ?? l.master) : 0); vu(vus[1], l ? scale(l.lr?.[1] ?? l.master) : 0);
         m.querySelectorAll('.xl-needle-hand').forEach((h, i) => put(h, 'transform', `rotate(${needleDeg(l?.vu?.[i] ?? 0)}deg)`));
         ladder(m.querySelector('.xl-gr-wide .xl-gr'), l?.masterGr ?? 0);
@@ -127,8 +127,9 @@ function K({ label, value, min, max, step, text, name, center, onChange, hue, to
   tone?: Tone;
   /** What a screen reader says it is, when the printed label is short for it (a send's return). */
   name?: string;
-  /** lg the main controls (gain, comp, EQ gains), md most, sm a band's frequency, xs its Q. */
-  size?: 'lg' | 'md' | 'sm' | 'xs';
+  /** xl a rotary strip's level, lg the main controls (gain, comp, EQ gains), md most, sm a band's
+   *  frequency, xs its Q. */
+  size?: 'xl' | 'lg' | 'md' | 'sm' | 'xs';
   /** How hard this control is working right now, 0–1: a ring and a soft glow (Serum/Massive-style).
    *  A live source is painted by the meters every frame (see useMeterPainter). */
   glow?: Glow;
@@ -136,9 +137,12 @@ function K({ label, value, min, max, step, text, name, center, onChange, hue, to
   const src = Array.isArray(glow) ? glow : undefined;
   const g = glow === undefined || src ? undefined : clamp(glow as number, 0, 1);
   const spoken = `${name ?? label} ${text}`;
+  // The knob's turn (−135° to +135°), for the hardware look's pointer (see .xl-hw in app.css).
+  const turn = -135 + clamp((value - min) / (max - min), 0, 1) * 270;
+  const style = { '--xl-a': `${turn.toFixed(1)}deg`, ...(g === undefined ? {} : { '--xl-glow': g.toFixed(3) }) } as React.CSSProperties;
   return (
     <span className="xl-k" data-size={size} data-hue={hue} data-tone={tone} data-glow={glow === undefined ? undefined : true} data-gsrc={src?.[0]} data-gmul={src?.[1]} data-galt={src?.[2]}
-      style={g === undefined ? undefined : ({ '--xl-glow': g.toFixed(3) } as React.CSSProperties)}
+      style={style}
       onPointerDown={turning}>
       <Knob label={label} value="" tip={spoken} name={spoken} fraction={(value - min) / (max - min)} origin={center ? 'center' : 'min'} hue={hue}
         onstep={(d) => onChange(clamp(Math.round((value + d * step) / step) * step, min, max))}
@@ -231,7 +235,7 @@ function BuiltinKnobs({ ins, hue, mix, onParams }: { ins: InsertState; hue: Hue;
           <K label="Pre" value={p.pre ?? 0} min={0} max={200} step={2} hue={hue} size="sm" text={`${p.pre ?? 0} ms`} onChange={set('pre')} />
           <K label="Damp" value={p.tone ?? 55} min={0} max={100} step={2} hue={hue} size="sm" text={`${p.tone ?? 55}%`} onChange={set('tone')} />
         </Band>
-        <div className="xl-keys-row"><Key label="FREEZE" on={(p.freeze ?? 0) > 0.5} onToggle={flag('freeze')} tip="Freeze: hold the tail, let nothing new in" /></div>
+        <div className="xl-keys-row"><Key label="FRZ" on={(p.freeze ?? 0) > 0.5} onToggle={flag('freeze')} tip="Freeze: hold the tail, let nothing new in" /></div>
       </>}
       {ins.plugin === 'delay' && <>
         <Band className="xl-band-fx">
@@ -242,7 +246,7 @@ function BuiltinKnobs({ ins, hue, mix, onParams }: { ins: InsertState; hue: Hue;
           <K label="Fdbk" value={p.feedback ?? 30} min={0} max={90} step={2} hue={hue} size="sm" text={`${p.feedback ?? 30}%`} onChange={set('feedback')} />
           <K label="Tone" value={p.tone ?? 45} min={0} max={100} step={2} hue={hue} size="sm" text={`${p.tone ?? 45}%`} onChange={set('tone')} />
         </Band>
-        <div className="xl-keys-row"><Key label="FREEZE" on={(p.freeze ?? 0) > 0.5} onToggle={flag('freeze')} tip="Freeze: the repeats go round for good" /></div>
+        <div className="xl-keys-row"><Key label="FRZ" on={(p.freeze ?? 0) > 0.5} onToggle={flag('freeze')} tip="Freeze: the repeats go round for good" /></div>
       </>}
       {mix && <K label="Mix" value={p.mix ?? 30} min={0} max={100} step={2} hue={hue} text={`${p.mix ?? 30}%`} onChange={set('mix')} />}
     </>
@@ -394,7 +398,7 @@ const Rotary = createContext(false);
 /** A strip's level as a knob (rotary mode): the fader's 0–127 travel, its dB as the readout, and
  *  a glow from the signal through it. */
 function LevelKnob({ name, value, onChange }: { name: string; value: number; onChange(v: number): void }) {
-  return <K label="Level" value={value} min={0} max={127} step={1} size="lg" glow={['sig', 0.9]} text={`${faderDb(value)} dB (${name})`} onChange={onChange} />;
+  return <K label="Level" value={value} min={0} max={127} step={1} size="xl" glow={['sig', 0.9]} text={`${faderDb(value)} dB (${name})`} onChange={onChange} />;
 }
 
 /** The line between two EQ bands, as printed on a console: it steps across the strip along the
@@ -508,10 +512,15 @@ function StripView({ c, group, rows, selected, moving, pairR, hand }: {
   const band = (i: 0 | 1 | 2, gain: number, f = 1): Glow => (!eqOn ? 0 : [`eq${i}`, f, (Math.abs(gain) / 12) * f]);
   const rotary = useContext(Rotary);
   const levelName = `${bus ? who : x.name || `Channel ${c + 1}`} level`;
-  // In rotary mode pan (or balance and width) sit beside the level knob, smaller.
-  const panKnobs = pair ? <StereoKnobs x={x} set={set} size={rotary ? 'xs' : undefined} /> : (
-    <K label={bus ? 'Bal' : 'Pan'} value={x.pan} min={-100} max={100} step={2} center size={rotary ? 'sm' : 'md'} text={x.pan === 0 ? 'C' : x.pan < 0 ? `L${-x.pan}` : `R${x.pan}`} onChange={(v) => set({ pan: v })} />
+  // In rotary mode pan sits over the level knob, big; a pair's balance and width share that room.
+  const panKnobs = pair ? <StereoKnobs x={x} set={set} size={rotary ? 'sm' : undefined} /> : (
+    <K label={bus ? 'Bal' : 'Pan'} value={x.pan} min={-100} max={100} step={2} center size={rotary ? 'lg' : 'md'} text={x.pan === 0 ? 'C' : x.pan < 0 ? `L${-x.pan}` : `R${x.pan}`} onChange={(v) => set({ pan: v })} />
   );
+  // The sends: a band of their own over pan with the faders, a stacked column in rotary mode.
+  const sendKnobs = (size: 'md' | 'sm') => returns.map((r, i) => (
+    <K key={i} label={(r.name || letter(i)).slice(0, 3)} value={x.sends[i] ?? 0} min={0} max={100} step={2} hue={hueOf(i)} size={size} glow={['sig', (x.sends[i] ?? 0) / 100]} name={`Send to ${r.name || `Return ${letter(i)}`}`} text={sendDb(x.sends[i] ?? 0)}
+      onChange={(v) => { const sends = x.sends.slice(); sends[i] = v; set({ sends }); }} />
+  ));
   const meters = (
     <>
       <VU label={pair ? `Channel ${c + 1} (L) level` : `${who} level`} />
@@ -541,25 +550,25 @@ function StripView({ c, group, rows, selected, moving, pairR, hand }: {
           <K label="Comp" value={x.comp} min={0} max={100} step={2} hue={3} size="lg" glow={compOn ? ['gr', 1 / 12] : 0} text={x.comp ? `${x.comp}%${compOn ? '' : ' (out)'}` : 'Off'} onChange={(v) => set({ comp: v })} />
         </Band>
         <EqSection x={x} on={eqOn} who={who} set={set} glow={band} />
-        {returns.length > 0 && (
-          <Band name="SEND" className="xl-sends">
-            {returns.map((r, i) => (
-              <K key={i} label={(r.name || letter(i)).slice(0, 3)} value={x.sends[i] ?? 0} min={0} max={100} step={2} hue={hueOf(i)} size="md" glow={['sig', (x.sends[i] ?? 0) / 100]} name={`Send to ${r.name || `Return ${letter(i)}`}`} text={sendDb(x.sends[i] ?? 0)}
-                onChange={(v) => { const sends = x.sends.slice(); sends[i] = v; set({ sends }); }} />
-            ))}
-          </Band>
-        )}
+        {returns.length > 0 && !rotary && <Band name="SEND" className="xl-sends">{sendKnobs('md')}</Band>}
         {!rotary && <Band className="xl-band-pan">{panKnobs}</Band>}
       </div>
       <div className="xl-lower">
         <div className="xl-strip-keys">
           <div className="xl-strip-ms">
             <Key label="MUTE" on={x.mute} tip={`Mute ${who}`} onToggle={(on) => set({ mute: on })} />
-            <Key label="SOLO" on={x.solo} hue="green" tip={`Solo ${who}`} onToggle={(on) => set({ solo: on })} />
+            <Key label="SOLO" on={x.solo} tip={`Solo ${who}`} onToggle={(on) => set({ solo: on })} />
           </div>
         </div>
         {rotary ? (
-          <div className="xl-rot-level"><span className="xl-rot-pan">{panKnobs}</span><LevelKnob name={levelName} value={x.fader} onChange={(v) => set({ fader: v })} />{meters}</div>
+          // The rotary mixer, hardware-styled, on the strip's two columns: the sends stacked in the
+          // left, pan in the right, the level knob below across both, the meters on the edge.
+          <div className="xl-rot xl-hw">
+            <div className="xl-rot-sends">{returns.length > 0 && sendKnobs('sm')}</div>
+            <div className="xl-rot-pan">{panKnobs}</div>
+            <div className="xl-rot-lvl"><LevelKnob name={levelName} value={x.fader} onChange={(v) => set({ fader: v })} /></div>
+            <div className="xl-rot-meters">{meters}</div>
+          </div>
         ) : (
           <div className="xl-strip-fader">
             <Fader name={levelName} value={faderDb(x.fader)} level={x.fader} meter={0} kind={bus ? 'group' : 'part'} fillHeight onlevel={(v) => set({ fader: v })} />
@@ -661,7 +670,7 @@ function ReturnView({ r, rows }: { r: number; rows: number }) {
           </div>
         </div>
         {rotary ? (
-          <div className="xl-rot-level"><span className="xl-rot-pan">{balKnob}</span><LevelKnob name={`${name} level`} value={x.fader} onChange={(v) => set({ fader: v })} /><VU label={`${name} level`} /></div>
+          <div className="xl-rot-level xl-hw"><span className="xl-rot-pan">{balKnob}</span><LevelKnob name={`${name} level`} value={x.fader} onChange={(v) => set({ fader: v })} /><VU label={`${name} level`} /></div>
         ) : (
           <div className="xl-strip-fader">
             <Fader name={`${name} level`} value={faderDb(x.fader)} level={x.fader} meter={0} kind="group" fillHeight onlevel={(v) => set({ fader: v })} />
@@ -756,7 +765,7 @@ function MasterView({ rows }: { rows: number }) {
       <div className="xl-lower">
         <div className="xl-strip-keys" />
         {rotary ? (
-          <div className="xl-rot-level"><VU label="Main mix left" /><LevelKnob name="Main mix level" value={m.fader} onChange={(v) => set({ fader: v })} /><VU label="Main mix right" /></div>
+          <div className="xl-rot-level xl-hw"><VU label="Main mix left" /><LevelKnob name="Main mix level" value={m.fader} onChange={(v) => set({ fader: v })} /><VU label="Main mix right" /></div>
         ) : (
           <div className="xl-strip-fader">
             <Fader name="Main mix level" value={faderDb(m.fader)} level={m.fader} meter={0} kind="master" fillHeight onlevel={(v) => set({ fader: v })} />
